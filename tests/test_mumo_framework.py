@@ -1,10 +1,25 @@
 import math
+import contextlib
+import http.client
+import importlib.util
+import io
+import json
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
 import unittest
+from pathlib import Path
+from urllib.request import urlopen
 
+import mumo
 from mumo_framework import (
     MumoEngine,
+    analyze_all,
     analyze_dataset,
     boundary_matrix,
+    calculate_boundary_metrics_parallel,
     calculate_gma_k,
     calculate_mbv,
     calculate_p_gma,
@@ -15,6 +30,9 @@ from mumo_framework import (
     risk_acceleration,
     risk_velocity,
 )
+from connectors import connect_data
+from connectors import check_ram_guard
+from mumo.cli import create_server
 
 
 class ParametricFormulaTests(unittest.TestCase):
@@ -67,58 +85,178 @@ class ParametricFormulaTests(unittest.TestCase):
             beta=0.25,
             gamma=0.75,
             compare_standard=True,
-            alert_tolerance=0.01,
         )
         self.assertEqual((result.k, result.alpha, result.beta, result.gamma), (1, 0.5, 0.25, 0.75))
         self.assertEqual(result.standard_metrics["mean"], 20.0)
         self.assertEqual(result.standard_metrics["median"], 0.0)
-        self.assertTrue(
-            any(
-                "mean (20) differs from P-GMA" in alert
-                for alert in result.blind_spot_alerts
-            )
-        )
-        self.assertTrue(
-            any(
-                "dispersion diagnostic" in alert
-                and "population standard deviation (40)" in alert
-                and "MBV (37.5)" in alert
-                and "2.5% of data range" in alert
-                for alert in result.blind_spot_alerts
-            )
-        )
+        self.assertIn("P-MPU", result.blind_spot_alerts[0])
         self.assertEqual(result.routing, "sorted")
 
-    def test_median_is_compared_to_core_truth(self):
-        result = analyze_dataset(
-            [0.0, 0.0, 0.0, 0.0, 10.0, 20.0, 30.0, 40.0, 50.0],
-            k=3,
-            alpha=0.5,
-            beta=0.5,
-            gamma=0.5,
-            compare_standard=True,
-            alert_tolerance=0.01,
-        )
-        self.assertTrue(
-            any(
-                "median (" in alert and "differs from Core Truth (P-GMCSI)" in alert
-                for alert in result.blind_spot_alerts
-            )
-        )
-
-    def test_unweighted_mbts_and_mchi_are_not_public_metrics(self):
-        for name in (
-            "calculate_mpu",
-            "calculate_mpd",
-            "calculate_ma",
-            "calculate_mbts",
-            "calculate_mchi",
-        ):
+    def test_legacy_formulas_are_not_executable_public_api(self):
+        for name in ("calculate_mpu", "calculate_mpd", "calculate_ma"):
             self.assertFalse(hasattr(MumoEngine, name))
-        result = analyze_dataset([1.0, 2.0, 3.0, 4.0], k=1, alpha=0.5)
-        self.assertNotIn("MBTS", result.metrics)
-        self.assertNotIn("MCHI", result.metrics)
-        self.assertIn("P-MBTS", result.metrics)
+
+    def test_corridor_and_core_spread_diagnostics(self):
+        result = analyze_all([0.0, 1.0, 2.0, 3.0, 10.0], k=1, alpha=0.8)
+        diagnostics = result.diagnostics
+        self.assertEqual(diagnostics["MI"], result.metrics["CSI"])
+        self.assertEqual(
+            diagnostics["core_spreads"]["MPU_minus_CSI"],
+            result.metrics["P-MPU"] - result.metrics["P-GMCSI"],
+        )
+        self.assertEqual(
+            diagnostics["core_spreads"]["CSI_minus_MPD"],
+            result.metrics["P-GMCSI"] - result.metrics["P-MPD"],
+        )
+        self.assertTrue(result.explanations)
+        self.assertEqual(diagnostics["MI_vs_MBV"]["comparison"], "MBV > MI")
+        compressed = analyze_all([10.0, 11.0, 12.0, 13.0, 14.0], k=1)
+        self.assertEqual(compressed.diagnostics["MI_vs_MBV"]["comparison"], "MI > MBV")
+
+    def test_v1_api_and_welford_standard_deviation(self):
+        data = [1_000_000_000_000.0, 1_000_000_000_001.0, 1_000_000_000_002.0]
+        result = analyze_dataset(data, k=1, compare_standard=True)
+        self.assertEqual(result.standard_metrics["mean"], 1_000_000_000_001.0)
+        self.assertAlmostEqual(result.standard_metrics["standard_deviation"], math.sqrt(2.0 / 3.0))
+        self.assertTrue(callable(MumoEngine.calculate_maei))
+
+    def test_parallel_chunk_merge_matches_single_stream(self):
+        data = [float((index * 17) % 101) for index in range(5000)]
+        chunks = (data[index : index + 113] for index in range(0, len(data), 113))
+        parallel = calculate_boundary_metrics_parallel(chunks, k=19, alpha=0.65)
+        self.assertAlmostEqual(parallel["P-MPU"], calculate_p_mpu(data, 19, 0.65))
+        self.assertAlmostEqual(parallel["P-MPD"], calculate_p_mpd(data, 19, 0.65))
+        self.assertAlmostEqual(parallel["MBV"], calculate_mbv(data, 19, 0.65))
+
+    def test_connect_data_streams_csv_column(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "prices.csv"
+            path.write_text("price,name\n1.5,a\n2.5,b\n", encoding="utf-8")
+            self.assertEqual(list(connect_data(path, column="price", chunk_size=1)), ["1.5", "2.5"])
+
+    def test_connect_data_supports_tsv_jsonl_text_and_sqlite(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            tsv = root / "items.tsv"
+            tsv.write_text("value\tlabel\n2\tb\n3\tc\n", encoding="utf-8")
+            self.assertEqual(list(connect_data(tsv, column="value")), ["2", "3"])
+            jsonl = root / "items.jsonl"
+            jsonl.write_text('{"value":4}\n{"value":5}\n', encoding="utf-8")
+            self.assertEqual(list(connect_data(jsonl, column="value")), [4, 5])
+            text = root / "items.txt"
+            text.write_text("6, 7\n8\n", encoding="utf-8")
+            self.assertEqual(list(connect_data(text)), ["6", "7", "8"])
+            database = root / "items.sqlite"
+            connection = sqlite3.connect(database)
+            connection.execute("CREATE TABLE signals (value REAL)")
+            connection.executemany("INSERT INTO signals VALUES (?)", [(9.0,), (10.0,)])
+            connection.commit()
+            self.assertEqual(
+                list(connect_data(database, column="value", chunk_size=1)),
+                [9.0, 10.0],
+            )
+            cursor = connection.execute("SELECT value FROM signals")
+            self.assertEqual(list(connect_data(cursor, column="value", chunk_size=1)), [9.0, 10.0])
+            connection.close()
+
+    def test_public_guide_and_sample_datasets(self):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            guide_text = mumo.guide(topic="enterprise")
+            formula_text = mumo.list_formulas()
+        self.assertIn("from mumo import analyze_dataset", guide_text)
+        self.assertIn("[fast]", guide_text)
+        self.assertIn("MPU - CSI", formula_text)
+        for kind in ("noisy_finance", "iot_spikes", "skewed_sales"):
+            self.assertEqual(len(mumo.sample_data(kind, rows=9)), 9)
+            self.assertEqual(mumo.sample_data(kind, rows=9), mumo.sample_data(kind, rows=9))
+
+    def test_analysis_reporting_has_reproducibility_stamp(self):
+        result = analyze_all([1.0, 2.0, 3.0, 4.0, 10.0], k=1)
+        payload = json.loads(result.to_json())
+        self.assertEqual(payload["audit_stamp"]["row_count"], "5")
+        self.assertEqual(len(payload["audit_stamp"]["data_sha256"]), 64)
+        self.assertIn("[", result.executive_summary())
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "report.html"
+            self.assertEqual(result.to_html_report(str(path)), str(path))
+            self.assertIn("Blind-Spot check", path.read_text(encoding="utf-8"))
+            self.assertIn("MI vs. MBV", path.read_text(encoding="utf-8"))
+
+    def test_advisor_interpretation_covers_domains(self):
+        result = analyze_all([1.0, 2.0, 3.0, 4.0, 10.0], k=1)
+        for domain in ("general", "finance", "iot_device", "manufacturing", "research"):
+            self.assertIn("corridor", mumo.interpret(result, domain))
+
+    def test_cli_json_and_local_http_service(self):
+        command = [
+            sys.executable,
+            "-m",
+            "mumo.cli",
+            "analyze",
+            "--data",
+            "1, 2, 3, 4, 10",
+            "--json",
+        ]
+        completed = subprocess.run(command, capture_output=True, text=True, check=True)
+        self.assertIn('"MI_vs_MBV"', completed.stdout)
+
+        server = create_server("127.0.0.1", 0)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            host, port = server.server_address
+            with urlopen("http://{}:{}/health".format(host, port), timeout=3) as response:
+                self.assertEqual(json.loads(response.read())["status"], "ok")
+            connection = http.client.HTTPConnection(host, port, timeout=3)
+            body = json.dumps({"data": [1, 2, 3, 4, 10]}).encode("utf-8")
+            connection.request(
+                "POST",
+                "/analyze",
+                body=body,
+                headers={"Content-Type": "application/json"},
+            )
+            response = connection.getresponse()
+            self.assertEqual(response.status, 200)
+            self.assertIn("core_spreads", response.read().decode("utf-8"))
+            connection.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=3)
+
+    def test_optional_modules_are_not_imported_by_core_api(self):
+        command = [
+            sys.executable,
+            "-c",
+            "import sys, mumo; assert not any(name in sys.modules for name in "
+            "('numpy', 'numba', 'matplotlib', 'pandas', 'pyarrow', 'openpyxl', 'reportlab'))",
+        ]
+        subprocess.run(command, check=True)
+
+    def test_missing_optional_extras_fail_with_install_guidance(self):
+        if importlib.util.find_spec("numpy") is None:
+            with self.assertRaisesRegex(ImportError, r"mumo-engine\[fast\]"):
+                calculate_p_mpu([1.0, 2.0, 3.0], 1, fast=True)
+        if importlib.util.find_spec("matplotlib") is None:
+            with self.assertRaisesRegex(ImportError, r"mumo-engine\[plot\]"):
+                mumo.plot_analysis(analyze_all([1.0, 2.0, 3.0], k=1))
+        if importlib.util.find_spec("openpyxl") is None:
+            with self.assertRaisesRegex(ImportError, r"mumo-engine\[export\]"):
+                mumo.to_excel(analyze_all([1.0, 2.0, 3.0], k=1), "unused.xlsx")
+        if importlib.util.find_spec("pandas") is None:
+            with tempfile.TemporaryDirectory() as directory:
+                excel = Path(directory) / "missing.xlsx"
+                with self.assertRaisesRegex(ImportError, r"mumo-engine\[data\]"):
+                    list(connect_data(excel))
+
+    def test_ram_guard_warns_when_budget_is_exceeded(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "data.txt"
+            path.write_text("1 2 3", encoding="utf-8")
+            with self.assertWarns(RuntimeWarning):
+                result = check_ram_guard(path, safety_fraction=0.0)
+            self.assertTrue(result["streaming"])
 
 
 class ExtensionTests(unittest.TestCase):

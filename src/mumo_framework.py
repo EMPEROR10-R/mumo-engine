@@ -5,14 +5,21 @@ Based on the original Mumo Mathematical Framework created by Mumo Framework Auth
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+import hashlib
+import html
 import heapq
+import importlib
+import json
 import math
+import platform
 import statistics
 from collections.abc import Sized
-from typing import Dict, Iterable, List, Optional, Sequence, SupportsFloat, Tuple, cast
+from typing import Dict, Iterable, Iterator, List, Optional, Sequence, SupportsFloat, Tuple, cast
 
-__version__ = "1.1.0-alpha.2"
+__version__ = "1.1.0"
 
 _HEAP_THRESHOLD = 2048
 
@@ -97,11 +104,15 @@ class _AccurateSum:
 
 
 def _parametric_boundary_means(
-    data: Iterable[float], k: int
+    data: Iterable[float], k: int, fast: bool = False
 ) -> Tuple[float, float, float, float]:
     """Return top, top remainder, bottom, and bottom remainder means."""
     if isinstance(data, (str, bytes)):
         raise TypeError("data must be an iterable of numbers")
+    if not isinstance(fast, bool):
+        raise TypeError("fast must be a boolean")
+    if fast:
+        return _fast_parametric_boundary_means(data, k)
     if isinstance(data, Sized) and len(data) <= _HEAP_THRESHOLD:
         values = _ordered_data(data)
         size = _slice_size(k, len(values))
@@ -145,6 +156,187 @@ def _parametric_boundary_means(
     return upper_mean, upper_remainder, lower_mean, lower_remainder
 
 
+def _population_std_welford(values: Iterable[float]) -> float:
+    count = 0
+    mean = 0.0
+    squared_deviation = 0.0
+    for value in values:
+        count += 1
+        delta = value - mean
+        mean += delta / count
+        squared_deviation += delta * (value - mean)
+    if count == 0:
+        raise ValueError("at least one value is required")
+    return math.sqrt(max(0.0, squared_deviation / count))
+
+
+def _fast_parametric_boundary_means(
+    data: Iterable[float], k: int
+) -> Tuple[float, float, float, float]:
+    try:
+        numpy = importlib.import_module("numpy")
+    except ImportError as exc:
+        raise ImportError(
+            'Fast calculations require the optional extra: pip install "mumo-engine[fast]"'
+        ) from exc
+    values = numpy.asarray(
+        [_finite_float(value, "data value") for value in data], dtype=numpy.float64
+    )
+    if values.ndim != 1:
+        raise ValueError("fast calculations require a one-dimensional dataset")
+    if values.size < 2 or not numpy.isfinite(values).all():
+        raise ValueError("data must contain at least two finite values")
+    size = _slice_size(k, int(values.size))
+    try:
+        numba = importlib.import_module("numba")
+    except ImportError:
+        numba = None
+    if numba is not None:
+        @numba.njit
+        def summarize(array, boundary_size):
+            ordered = array.copy()
+            ordered.sort()
+            count = ordered.size
+            upper = 0.0
+            upper_error = 0.0
+            upper_rest = 0.0
+            upper_rest_error = 0.0
+            lower = 0.0
+            lower_error = 0.0
+            lower_rest = 0.0
+            lower_rest_error = 0.0
+            for index in range(count):
+                if index >= count - boundary_size:
+                    adjusted = ordered[index] - upper_error
+                    updated = upper + adjusted
+                    upper_error = (updated - upper) - adjusted
+                    upper = updated
+                else:
+                    adjusted = ordered[index] - upper_rest_error
+                    updated = upper_rest + adjusted
+                    upper_rest_error = (updated - upper_rest) - adjusted
+                    upper_rest = updated
+                if index < boundary_size:
+                    adjusted = ordered[index] - lower_error
+                    updated = lower + adjusted
+                    lower_error = (updated - lower) - adjusted
+                    lower = updated
+                else:
+                    adjusted = ordered[index] - lower_rest_error
+                    updated = lower_rest + adjusted
+                    lower_rest_error = (updated - lower_rest) - adjusted
+                    lower_rest = updated
+            return (
+                upper / boundary_size,
+                upper_rest / (count - boundary_size),
+                lower / boundary_size,
+                lower_rest / (count - boundary_size),
+            )
+
+        return tuple(float(value) for value in summarize(values, size))  # type: ignore[return-value]
+
+    partitioned = numpy.partition(values, (size, int(values.size) - size))
+    count = int(values.size)
+    upper_sum = float(numpy.sum(partitioned[count - size :], dtype=numpy.float64))
+    lower_sum = float(numpy.sum(partitioned[:size], dtype=numpy.float64))
+    total = math.fsum(float(value) for value in values)
+    return (
+        upper_sum / size,
+        (total - upper_sum) / (count - size),
+        lower_sum / size,
+        (total - lower_sum) / (count - size),
+    )
+
+
+def _chunk_summary(
+    data: Iterable[float], k: int
+) -> Tuple[int, float, List[float], List[float]]:
+    upper: List[float] = []
+    lower: List[float] = []
+    total = _AccurateSum()
+    count = 0
+    for raw_value in data:
+        value = _finite_float(raw_value, "data value")
+        count += 1
+        total.add(value)
+        if len(upper) < k:
+            heapq.heappush(upper, value)
+        elif value > upper[0]:
+            heapq.heapreplace(upper, value)
+        if len(lower) < k:
+            heapq.heappush(lower, -value)
+        elif value < -lower[0]:
+            heapq.heapreplace(lower, -value)
+    return count, total.total(), upper, lower
+
+
+def calculate_boundary_metrics_parallel(
+    chunks: Iterable[Iterable[float]],
+    k: int,
+    alpha: float = 0.5,
+    workers: Optional[int] = None,
+) -> Dict[str, float]:
+    """Calculate P-MPU, P-MPD, and MBV while merging bounded chunk summaries."""
+    size = _positive_integer(k, "k")
+    weight = _weight(alpha, "alpha")
+    worker_count = 4 if workers is None else workers
+    _positive_integer(worker_count, "workers")
+    total = _AccurateSum()
+    count = 0
+    upper: List[float] = []
+    lower: List[float] = []
+
+    def merge(summary: Tuple[int, float, List[float], List[float]]) -> None:
+        nonlocal count
+        chunk_count, chunk_total, chunk_upper, chunk_lower = summary
+        count += chunk_count
+        total.add(chunk_total)
+        for value in chunk_upper:
+            if len(upper) < size:
+                heapq.heappush(upper, value)
+            elif value > upper[0]:
+                heapq.heapreplace(upper, value)
+        for negated in chunk_lower:
+            if len(lower) < size:
+                heapq.heappush(lower, negated)
+            elif negated > lower[0]:
+                heapq.heapreplace(lower, negated)
+
+    with ThreadPoolExecutor(max_workers=worker_count) as executor:
+        pending = set()
+        for chunk in chunks:
+            pending.add(executor.submit(_chunk_summary, chunk, size))
+            if len(pending) >= worker_count * 2:
+                done, pending = wait(pending, return_when=FIRST_COMPLETED)
+                for future in done:
+                    merge(future.result())
+        for future in pending:
+            merge(future.result())
+
+    if count < 2:
+        raise ValueError("data must contain at least two values")
+    _slice_size(size, count)
+    total_value = total.total()
+    upper_sum = math.fsum(upper)
+    lower_sum = math.fsum(lower)
+    p_mpu = weight * (upper_sum / size) + (1.0 - weight) * (
+        (total_value - upper_sum) / (count - size)
+    )
+    p_mpd = weight * (-lower_sum / size) + (1.0 - weight) * (
+        (total_value + lower_sum) / (count - size)
+    )
+    return {"P-MPU": p_mpu, "P-MPD": p_mpd, "MBV": p_mpu - p_mpd}
+
+
+def calculate_mbts(data: Iterable[float]) -> float:
+    """Return MBTS using the edge range and the mean of interior values."""
+    values = _ordered_data(data)
+    if len(values) < 3:
+        raise ValueError("MBTS requires at least three data values")
+    rest_mean = _mean(values[1:-1])
+    return ((values[-1] - values[0]) / 2.0 + rest_mean) / 2.0
+
+
 def calculate_gma_k(data: Iterable[float], k: int) -> float:
     """Return the non-parametric generalized average for boundary slices."""
     values = _ordered_data(data)
@@ -157,17 +349,21 @@ def calculate_gma_k(data: Iterable[float], k: int) -> float:
     ) / 4.0
 
 
-def calculate_p_mpu(data: Iterable[float], k: int, alpha: float = 0.5) -> float:
+def calculate_p_mpu(
+    data: Iterable[float], k: int, alpha: float = 0.5, fast: bool = False
+) -> float:
     """Return parametric upside, weighting the top-k slice by alpha."""
     weight = _weight(alpha, "alpha")
-    top_mean, remainder_mean, _, _ = _parametric_boundary_means(data, k)
+    top_mean, remainder_mean, _, _ = _parametric_boundary_means(data, k, fast)
     return weight * top_mean + (1.0 - weight) * remainder_mean
 
 
-def calculate_p_mpd(data: Iterable[float], k: int, alpha: float = 0.5) -> float:
+def calculate_p_mpd(
+    data: Iterable[float], k: int, alpha: float = 0.5, fast: bool = False
+) -> float:
     """Return parametric downside, weighting the bottom-k slice by alpha."""
     weight = _weight(alpha, "alpha")
-    _, _, bottom_mean, remainder_mean = _parametric_boundary_means(data, k)
+    _, _, bottom_mean, remainder_mean = _parametric_boundary_means(data, k, fast)
     return weight * bottom_mean + (1.0 - weight) * remainder_mean
 
 
@@ -176,23 +372,26 @@ def calculate_p_gma(
     k: int,
     alpha: float = 0.5,
     beta: float = 0.5,
+    fast: bool = False,
 ) -> float:
     """Blend parametric upside and downside using beta."""
     balance = _weight(beta, "beta")
     weight = _weight(alpha, "alpha")
     top_mean, top_remainder, bottom_mean, bottom_remainder = (
-        _parametric_boundary_means(data, k)
+        _parametric_boundary_means(data, k, fast)
     )
     upside = weight * top_mean + (1.0 - weight) * top_remainder
     downside = weight * bottom_mean + (1.0 - weight) * bottom_remainder
     return balance * upside + (1.0 - balance) * downside
 
 
-def calculate_mbv(data: Iterable[float], k: int, alpha: float = 0.5) -> float:
+def calculate_mbv(
+    data: Iterable[float], k: int, alpha: float = 0.5, fast: bool = False
+) -> float:
     """Return MBV, the unit-preserving width between parametric boundaries."""
     weight = _weight(alpha, "alpha")
     top_mean, top_remainder, bottom_mean, bottom_remainder = (
-        _parametric_boundary_means(data, k)
+        _parametric_boundary_means(data, k, fast)
     )
     return weight * (top_mean - bottom_mean) + (1.0 - weight) * (
         top_remainder - bottom_remainder
@@ -252,6 +451,20 @@ def calculate_maei(
     return balance * generalized + (1.0 - balance) * core
 
 
+def calculate_mchi(
+    data: Iterable[float],
+    k: int,
+    alpha: float = 0.5,
+    gamma: float = 0.5,
+) -> float:
+    """Blend parametric MBTS and the core-squeeze index using gamma."""
+    values = _ordered_data(data)
+    balance = _weight(gamma, "gamma")
+    tension = calculate_p_mbts(values, k, alpha)
+    core = calculate_p_gmcsi(values, k, alpha)
+    return balance * tension + (1.0 - balance) * core
+
+
 @dataclass(frozen=True)
 class MumoParameters:
     """Autotuned parameters for a dataset."""
@@ -274,6 +487,111 @@ class MumoAnalysis:
     beta: float
     gamma: float
     routing: str
+    diagnostics: Dict[str, object] = field(default_factory=dict)
+    explanations: Dict[str, str] = field(default_factory=dict)
+    audit_stamp: Dict[str, str] = field(default_factory=dict)
+
+    def to_dict(self) -> Dict[str, object]:
+        """Return a JSON-compatible analysis result."""
+        return {
+            "metrics": dict(self.metrics),
+            "standard_metrics": (
+                None if self.standard_metrics is None else dict(self.standard_metrics)
+            ),
+            "blind_spot_alerts": list(self.blind_spot_alerts),
+            "parameters": {
+                "k": self.k,
+                "alpha": self.alpha,
+                "beta": self.beta,
+                "gamma": self.gamma,
+            },
+            "routing": self.routing,
+            "diagnostics": self.diagnostics,
+            "explanations": dict(self.explanations),
+            "audit_stamp": dict(self.audit_stamp),
+        }
+
+    def to_json(self, indent: Optional[int] = 2) -> str:
+        """Serialize this analysis as JSON."""
+        return json.dumps(self.to_dict(), indent=indent, sort_keys=True)
+
+    def executive_summary(self) -> str:
+        """Create a concise decision-support summary with a traffic-light badge."""
+        corridor = self.diagnostics.get("MI_vs_MBV", {})
+        spreads = self.diagnostics.get("core_spreads", {})
+        if self.blind_spot_alerts:
+            badge = "[RED]"
+            finding = "Blind-Spot Alerts require review."
+        elif (
+            isinstance(corridor, dict)
+            and corridor.get("comparison") == "MBV > MI"
+        ) or (isinstance(spreads, dict) and spreads.get("dominant_side") != "balanced"):
+            badge = "[AMBER]"
+            finding = "Review the corridor width and asymmetric core spreads."
+        else:
+            badge = "[GREEN]"
+            finding = "No configured Blind-Spot Alert or dominant spread was detected."
+        comparison = (
+            corridor.get("comparison", "unavailable")
+            if isinstance(corridor, dict)
+            else "unavailable"
+        )
+        dominant = (
+            spreads.get("dominant_side", "unavailable")
+            if isinstance(spreads, dict)
+            else "unavailable"
+        )
+        return (
+            "{} Mumo executive summary\n{}\n"
+            "MI vs. MBV: {}; core-spread dominance: {}.\n"
+            "Exact analysis used {} observations (k={}, alpha={:.4g})."
+        ).format(
+            badge,
+            finding,
+            comparison,
+            dominant,
+            self.audit_stamp.get("row_count", "unknown"),
+            self.k,
+            self.alpha,
+        )
+
+    def to_html_report(self, path: str = "report.html") -> str:
+        """Write an executive HTML report and return its path."""
+        metrics = "".join(
+            "<tr><th>{}</th><td>{:.10g}</td></tr>".format(
+                html.escape(name), value
+            )
+            for name, value in self.metrics.items()
+        )
+        alerts = (
+            "".join("<li>{}</li>".format(html.escape(item)) for item in self.blind_spot_alerts)
+            if self.blind_spot_alerts
+            else "<li>No Blind-Spot Alerts were triggered.</li>"
+        )
+        corridor = self.diagnostics.get("MI_vs_MBV", {})
+        spreads = self.diagnostics.get("core_spreads", {})
+        traffic = self.executive_summary().split(" ", 1)[0]
+        content = """<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Mumo Executive Report</title>
+<style>body{{font:16px system-ui;margin:2rem;color:#172033}}.badge{{font-weight:bold;padding:.3rem .6rem;border-radius:.4rem;background:#eef2f8}}.cards{{display:flex;gap:1rem;flex-wrap:wrap}}.card{{border:1px solid #ccd4e0;border-radius:.5rem;padding:1rem;min-width:16rem}}table{{border-collapse:collapse}}td,th{{padding:.4rem .8rem;border-bottom:1px solid #ddd;text-align:left}}</style>
+<h1>Mumo Executive Report</h1><p class="badge">{badge}</p>
+<p>{summary}</p><div class="cards">
+<section class="card"><h2>MI vs. MBV</h2><p>{corridor}</p></section>
+<section class="card"><h2>Core-relative spreads</h2><p>{spreads}</p></section>
+<section class="card"><h2>Blind-Spot check</h2><ul>{alerts}</ul></section></div>
+<h2>Metrics</h2><table>{metrics}</table>
+<h2>Audit reproducibility stamp</h2><pre>{audit}</pre></html>""".format(
+            badge=html.escape(traffic),
+            summary=html.escape(self.executive_summary()),
+            corridor=html.escape(json.dumps(corridor, sort_keys=True)),
+            spreads=html.escape(json.dumps(spreads, sort_keys=True)),
+            alerts=alerts,
+            metrics=metrics,
+            audit=html.escape(json.dumps(self.audit_stamp, indent=2, sort_keys=True)),
+        )
+        with open(path, "w", encoding="utf-8") as report:
+            report.write(content)
+        return path
 
 
 def autotune_parameters(
@@ -291,7 +609,7 @@ def autotune_parameters(
     receives neutral alpha/beta settings where the corresponding ratio is
     undefined.
 
-    When the returned ``k`` will also be used for P-MBTS or MAEI, it
+    When the returned ``k`` will also be used for P-MBTS, MAEI, or MCHI, it
     must additionally satisfy ``2 * k < n``; choose a fraction below 0.5
     for the usual fractional-sizing workflow.
     """
@@ -334,6 +652,7 @@ def analyze_dataset(
     fraction: float = 0.05,
     compare_standard: bool = False,
     alert_tolerance: float = 0.1,
+    explain: bool = False,
 ) -> MumoAnalysis:
     """Calculate Mumo formulas and optionally compare standard metrics.
 
@@ -347,6 +666,8 @@ def analyze_dataset(
         raise ValueError("analysis requires at least three data values")
     if not isinstance(compare_standard, bool):
         raise TypeError("compare_standard must be a boolean")
+    if not isinstance(explain, bool):
+        raise TypeError("explain must be a boolean")
     tolerance = _weight(alert_tolerance, "alert_tolerance")
 
     tuned = autotune_parameters(values, fraction=fraction)
@@ -367,10 +688,64 @@ def analyze_dataset(
         "P-MPD": calculate_p_mpd(values, size, weight),
         "P-GMA": calculate_p_gma(values, size, weight, balance),
         "MBV": calculate_mbv(values, size, weight),
+        "MBTS": calculate_mbts(values),
         "P-MBTS": calculate_p_mbts(values, size, weight),
         "P-GMCSI": calculate_p_gmcsi(values, size, weight),
         "MAEI": calculate_maei(values, size, weight, balance, equilibrium),
+        "MCHI": calculate_mchi(values, size, weight, equilibrium),
     }
+    core_truth = metrics["P-GMCSI"]
+    upper_spread = metrics["P-MPU"] - core_truth
+    lower_spread = core_truth - metrics["P-MPD"]
+    corridor_width = metrics["MBV"]
+    diagnostics: Dict[str, object] = {
+        "MI": core_truth,
+        "MI_vs_MBV": {
+            "MI": core_truth,
+            "MBV": corridor_width,
+            "comparison": (
+                "MBV > MI"
+                if corridor_width > core_truth
+                else "MI > MBV"
+                if core_truth > corridor_width
+                else "MI == MBV"
+            ),
+            "interpretation": (
+                "The active risk corridor is wide relative to the index, indicating elevated dispersion, volatility, or tail spread."
+                if corridor_width > core_truth
+                else "The corridor is tight or compressed relative to the index, indicating a concentrated range or a high baseline relative to corridor width."
+                if core_truth > corridor_width
+                else "The index and corridor width are equal."
+            ),
+        },
+        "core_spreads": {
+            "MPU_minus_CSI": upper_spread,
+            "CSI_minus_MPD": lower_spread,
+            "dominant_side": (
+                "upper"
+                if upper_spread > lower_spread
+                else "lower"
+                if lower_spread > upper_spread
+                else "balanced"
+            ),
+            "interpretation": (
+                "Upper expansion dominates, indicating stronger upside skew above Core Truth."
+                if upper_spread > lower_spread
+                else "Lower exposure dominates, indicating heavier downside tail pull below Core Truth."
+                if lower_spread > upper_spread
+                else "Upper and lower core-relative spreads are balanced."
+            ),
+        },
+    }
+    metrics["MI"] = core_truth
+    metrics["CSI"] = core_truth
+    explanations = {
+        "MI_vs_MBV": str(diagnostics["MI_vs_MBV"]["interpretation"]),  # type: ignore[index]
+        "core_spreads": str(diagnostics["core_spreads"]["interpretation"]),  # type: ignore[index]
+    } if explain else {}
+    digest = hashlib.sha256(
+        "\n".join(value.hex() for value in values).encode("ascii")
+    ).hexdigest()
 
     standard_metrics: Optional[Dict[str, float]] = None
     alerts: Tuple[str, ...] = ()
@@ -379,58 +754,22 @@ def analyze_dataset(
         standard_metrics = {
             "mean": standard_mean,
             "median": statistics.median(values),
-            "standard_deviation": statistics.pstdev(values),
+            "standard_deviation": _population_std_welford(values),
         }
         scale = values[-1] - values[0]
-        comparisons = (
-            (
-                "median",
-                "Core Truth (P-GMCSI)",
-                standard_metrics["median"],
-                metrics["P-GMCSI"],
-            ),
-            ("mean", "P-GMA", standard_mean, metrics["P-GMA"]),
-            (
-                "standard deviation",
-                "MBV",
-                standard_metrics["standard_deviation"],
-                metrics["MBV"],
-            ),
+        references = (
+            ("P-MPU", metrics["P-MPU"]),
+            ("P-MPD", metrics["P-MPD"]),
+            ("Core Truth (P-GMCSI)", metrics["P-GMCSI"]),
         )
-        alert_messages = []
-        for standard_name, mumo_name, standard_value, mumo_value in comparisons:
-            difference = abs(standard_value - mumo_value)
-            if difference <= tolerance * scale:
-                continue
-            range_fraction = difference / scale
-            if standard_name == "standard deviation":
-                alert_messages.append(
-                    "Blind-Spot Alert: dispersion diagnostic — population "
-                    "standard deviation ({:.6g}) differs from MBV ({:.6g}) "
-                    "by {:.6g} ({:.1%} of data range; threshold {:.0%}). "
-                    "MBV is a boundary-corridor width, not an estimate of "
-                    "standard deviation.".format(
-                        standard_value,
-                        mumo_value,
-                        difference,
-                        range_fraction,
-                        tolerance,
-                    )
-                )
-            else:
-                alert_messages.append(
-                    "Blind-Spot Alert: {} ({:.6g}) differs from {} ({:.6g}) "
-                    "by {:.6g} ({:.1%} of data range; threshold {:.0%}).".format(
-                        standard_name,
-                        standard_value,
-                        mumo_name,
-                        mumo_value,
-                        difference,
-                        range_fraction,
-                        tolerance,
-                    )
-                )
-        alerts = tuple(alert_messages)
+        alerts = tuple(
+            "Blind-Spot Alert: standard mean differs from {} by {:.6g} "
+            "(>{:.0%} of data range).".format(
+                name, abs(standard_mean - reference), tolerance
+            )
+            for name, reference in references
+            if abs(standard_mean - reference) > tolerance * scale
+        )
 
     return MumoAnalysis(
         metrics=metrics,
@@ -441,6 +780,39 @@ def analyze_dataset(
         beta=balance,
         gamma=equilibrium,
         routing="heap" if len(values) > _HEAP_THRESHOLD else "sorted",
+        diagnostics=diagnostics,
+        explanations=explanations,
+        audit_stamp={
+            "engine_version": __version__,
+            "python_version": platform.python_version(),
+            "created_utc": datetime.now(timezone.utc).isoformat(),
+            "row_count": str(len(values)),
+            "data_sha256": digest,
+        },
+    )
+
+
+def analyze_all(
+    data: Iterable[float],
+    k: Optional[int] = None,
+    alpha: Optional[float] = None,
+    beta: Optional[float] = None,
+    gamma: Optional[float] = None,
+    fraction: float = 0.05,
+    compare_standard: bool = False,
+    alert_tolerance: float = 0.1,
+) -> MumoAnalysis:
+    """Calculate all active formulas and include explanatory diagnostics."""
+    return analyze_dataset(
+        data,
+        k=k,
+        alpha=alpha,
+        beta=beta,
+        gamma=gamma,
+        fraction=fraction,
+        compare_standard=compare_standard,
+        alert_tolerance=alert_tolerance,
+        explain=True,
     )
 
 
@@ -670,14 +1042,18 @@ class MumoEngine:
     """Convenient namespace exposing the framework's calculations."""
 
     analyze_dataset = staticmethod(analyze_dataset)
+    analyze_all = staticmethod(analyze_all)
+    calculate_mbts = staticmethod(calculate_mbts)
     calculate_gma_k = staticmethod(calculate_gma_k)
     calculate_p_mpu = staticmethod(calculate_p_mpu)
     calculate_p_mpd = staticmethod(calculate_p_mpd)
     calculate_p_gma = staticmethod(calculate_p_gma)
     calculate_mbv = staticmethod(calculate_mbv)
+    calculate_boundary_metrics_parallel = staticmethod(calculate_boundary_metrics_parallel)
     calculate_p_mbts = staticmethod(calculate_p_mbts)
     calculate_p_gmcsi = staticmethod(calculate_p_gmcsi)
     calculate_maei = staticmethod(calculate_maei)
+    calculate_mchi = staticmethod(calculate_mchi)
     autotune_parameters = staticmethod(autotune_parameters)
     risk_velocity = staticmethod(risk_velocity)
     risk_acceleration = staticmethod(risk_acceleration)
@@ -692,11 +1068,15 @@ __all__ = [
     "MumoParameters",
     "__version__",
     "analyze_dataset",
+    "analyze_all",
     "autotune_parameters",
     "boundary_matrix",
     "calculate_gma_k",
     "calculate_maei",
     "calculate_mbv",
+    "calculate_boundary_metrics_parallel",
+    "calculate_mbts",
+    "calculate_mchi",
     "calculate_p_gma",
     "calculate_p_gmcsi",
     "calculate_p_mbts",

@@ -1,7 +1,11 @@
 # Mumo Framework Engine
 
-**mumo-engine 1.1.0-alpha.2** is a Python library for parametric data
+**mumo-engine 1.1.0** is a Python library for parametric data
 boundaries, consensus metrics, and risk-corridor calculations.
+
+This project is a collaboration between you and GitHub Copilot: the
+mathematical formulas come from your own design and thinking, while GitHub
+Copilot assists with coding and implementation.
 
 The active API centers on the parametric formulas and their generalized
 counterparts. The original foundational formulas are retained below as
@@ -36,16 +40,40 @@ For `n` observations, `k` boundary observations, and `alpha` in `[0, 1]`:
 * **P-GMCSI:** weighted mean of the centered contiguous `k`-value core and all
   values outside that core.
 * **MAEI:** `gamma * P-GMA + (1 - gamma) * P-GMCSI`.
-* **P-MBTS:** alpha-weighted tension value using the edge slices and the mean
-  remaining after removing both boundary slices. It requires `2 * k < n`.
+* **MBTS / P-MBTS:** unweighted / alpha-weighted tension values using the edge
+  range and, for P-MBTS, the mean remaining after removing both boundary
+  slices. P-MBTS requires `2 * k < n`.
+* **MCHI:** `gamma * P-MBTS + (1 - gamma) * P-GMCSI`.
 
-The parametric boundary functions accept an explicit `k` and `alpha`. For
-sized inputs up to 2,048 values they use sorted boundary slices; larger inputs
-and unsized iterables use bounded heaps for the primary parametric boundary
-means. The heap-based `calculate_p_mpu`, `calculate_p_mpd`,
-`calculate_p_gma`, and `calculate_mbv` functions consume an iterable once.
-The full `analyze_dataset` result also includes formulas that require the full
-dataset, such as core slicing.
+The parametric boundary functions accept an explicit `k` and `alpha`. Sized
+inputs up to 2,048 values use sorted boundary slices; larger inputs and
+unsized iterables use bounded heaps for the primary parametric boundary means.
+The primary boundary functions consume an iterable once and use O(k) memory.
+Full exact `analyze_dataset` results also include order-dependent core
+calculations, so retain the finite dataset in memory.
+
+Use `calculate_boundary_metrics_parallel(chunks, k, alpha)` to merge
+bounded top-k/bottom-k summaries from independent chunks. `fast=True` on
+primary boundary calculations enables a lazy NumPy path and uses Numba when it
+is installed:
+
+```shell
+python -m pip install "mumo-engine[fast]"
+```
+
+The standard installation remains zero-dependency. For a large local file,
+`connect_data(path, column=..., chunk_size=100_000)` lazily yields values from
+CSV, TSV, JSONL, TXT, SQLite, Parquet, and Excel sources. It also accepts
+SQLAlchemy-style DB cursors and HTTP(S), S3, or Google Cloud Storage URLs;
+Parquet/Excel and cloud backends are imported only when needed. Install
+optional connector dependencies with `mumo-engine[data]`, `mumo-engine[cloud]`,
+or `mumo-engine[db]`.
+
+The connector pre-flight RAM guard estimates working memory at four times the
+local file size and warns when that estimate is large relative to available
+memory. This is a conservative heuristic, not a guarantee. Connectors always read incrementally;
+the guard does not change exact-analysis memory requirements. For the primary
+heap formulas, use a chunked stream directly.
 
 ## Self-calibration
 
@@ -53,8 +81,8 @@ dataset, such as core slicing.
 `gamma` in a `MumoParameters` value. The default fraction is 5%; `k` is
 bounded so that both the slice and its remainder are nonempty. Alpha and beta
 are derived from the observed range, mean, and optional MBV baseline, then
-clamped to `[0, 1]`. When the returned `k` is used with P-MBTS or MAEI, it
-must satisfy `2 * k < n`.
+clamped to `[0, 1]`. When the returned `k` is used with P-MBTS, MAEI, or MCHI,
+it must satisfy `2 * k < n`.
 
 `analyze_dataset` uses those calibrated values when parameters are omitted.
 Any explicit `k`, `alpha`, `beta`, or `gamma` takes precedence over
@@ -64,12 +92,8 @@ autotuning.
 
 Set `compare_standard=True` in `analyze_dataset` to return the arithmetic
 mean, median, and population standard deviation alongside the Mumo formulas.
-Blind-Spot Alerts compare like aspects: standard median with **Core Truth**
-(P-GMCSI), standard mean with P-GMA, and population standard deviation with
-MBV as a **dispersion diagnostic**, not as a claim that the measures are
-equivalent. MBV is a weighted boundary-corridor width; population standard
-deviation describes distribution spread. Their difference is reported as a
-fraction of the observed data range. An alert is emitted for each difference exceeding
+The standard mean is compared with P-MPU, P-MPD, and **Core Truth**
+(P-GMCSI). A Blind-Spot Alert is emitted for each difference exceeding
 `alert_tolerance * (max(data) - min(data))`; the default tolerance is 10% of
 the observed range.
 
@@ -91,38 +115,80 @@ for alert in analysis.blind_spot_alerts:
 ```
 
 `MumoAnalysis` contains `metrics`, optional `standard_metrics`,
-`blind_spot_alerts`, the chosen parameters, and the primary boundary routing
-(`"sorted"` or `"heap"`).
+`blind_spot_alerts`, the chosen parameters, primary boundary routing
+(`"sorted"` or `"heap"`), and `diagnostics`. `MI` is defined here as the
+`P-GMCSI` Core Truth reference (also exposed as `CSI`). Diagnostic comparisons
+report `MBV > MI` as a wide corridor relative to the index and `MI > MBV` as a
+tight/compressed corridor relative to the index. They also report `MPU - CSI`
+and `CSI - MPD`: a larger upper spread indicates stronger upside expansion;
+a larger lower spread indicates heavier downside exposure. Pass `explain=True`
+to include plain-English explanations in the result.
 
-## Worked scenarios
+```python
+from mumo_framework import analyze_all
 
-[`examples/illustrative_scenarios.py`](./examples/illustrative_scenarios.py)
-shows both hand calculations and matching Python results for two hypothetical
-five-sample sensor scenarios: one with a high spike and one with a low drop.
-It prints P-MPU, P-MPD, P-GMA, MBV, P-GMCSI, MAEI, P-MBTS, standard metrics,
-and a comparison table with both values, their difference, the range-based
-threshold, and whether an alert fired. Thus a “within threshold” result still
-shows the calculated difference and why it did not alert. It also explains
-that a small median/Core Truth or mean/P-GMA gap means those central estimates
-are close relative to this sample's range, not that they are universally
-equivalent. A small standard-deviation/MBV gap is only a numerical comparison:
-standard deviation and MBV describe spread differently and are not
-interchangeable. An alert means the gap exceeds the chosen screening
-threshold; it does not establish which metric is more accurate. The threshold
-is not a statistical significance test. The script asserts the hand
-calculations against the library results and checks the alert count.
-
-Run it from the project root after installing the project:
-
-```shell
-python -m pip install -e .
-python examples/illustrative_scenarios.py
+result = analyze_all([10, 11, 12, 14, 30], k=1, alpha=0.7)
+print(result.diagnostics["MI_vs_MBV"])
+print(result.diagnostics["core_spreads"])
 ```
 
-These are constructed examples for understanding formula behavior, not
-validated production cases or proof that Mumo metrics outperform standard
-statistics. A grant or research evaluation should add domain-specific,
-appropriately sourced data, documented baselines, and reproducible evaluation.
+## Public API and interactive guide
+
+The convenience namespace exposes the same core formulas and discovery tools:
+
+```python
+import mumo
+
+print(mumo.guide())
+print(mumo.list_formulas())
+data = mumo.sample_data(kind="noisy_finance", rows=1000)
+result = mumo.analyze_all(data)
+print(result.explanations)
+```
+
+`mumo.sample_data()` also supports `iot_spikes` and `skewed_sales` without
+external dependencies. Call `mumo.guide(topic="r")` for the R bridge or
+`mumo.guide(topic="enterprise")` for streaming and deployment notes.
+`mumo.check_device()` reports available CPU/RAM and a recommended chunk size.
+Numeric CSV values are returned as text by the connector, so convert them
+explicitly when calculating:
+
+```python
+values = (float(value) for value in mumo.connect_data("prices.csv", column="close"))
+print(mumo.calculate_p_mpu(values, k=50, alpha=0.7))
+```
+
+## Executive reports, visualization, exports, and CLI
+
+Exact analysis objects can be rendered as an executive summary, a reproducible
+JSON record, or an HTML report. Reports include traffic-light status,
+Blind-Spot checks, MI/MBV and core-spread cards, and an audit stamp containing
+the dataset digest, row count, engine/Python versions, and UTC creation time.
+
+```python
+result = mumo.analyze_all(mumo.sample_data(rows=500))
+print(result.executive_summary())
+result.to_html_report("report.html")
+print(result.to_json())
+```
+
+`mumo.plot_analysis(result)` lazily uses matplotlib. `mumo.to_excel(result,
+"report.xlsx")` and `mumo.to_pdf(result, "report.pdf")` lazily use openpyxl
+and reportlab. Optional extras are `[fast]`, `[plot]`, `[data]`, `[cloud]`,
+`[db]`, `[export]`, and `[all]`; the base install stays dependency-free.
+
+```shell
+mumo-engine guide
+mumo-engine guide --topic enterprise
+mumo-engine formulas
+mumo-engine benchmark --rows 100000
+mumo-engine analyze --data "10, 11, 12, 14, 30" --json
+mumo-engine serve --host 127.0.0.1 --port 8000
+```
+
+The local JSON service provides `GET /health` and `POST /analyze` (a JSON
+object with a numeric `data` list). Keep it bound to localhost unless you add
+your own authentication and network controls.
 
 ## Advanced calculus and matrix extensions
 
@@ -141,6 +207,22 @@ appropriately sourced data, documented baselines, and reproducible evaluation.
 
 ```shell
 python -m pip install mumo-engine
+```
+
+Install optional capabilities as needed:
+
+```shell
+python -m pip install "mumo-engine[fast]"
+python -m pip install "mumo-engine[plot,data,cloud,db,export]"
+# Or install every optional extra:
+python -m pip install "mumo-engine[all]"
+```
+
+Install the test runner and execute the regression suite with:
+
+```shell
+python -m pip install "mumo-engine[test]"
+python -m pytest
 ```
 
 Or install the checkout in editable mode:
@@ -173,3 +255,143 @@ metrics. Run the desktop interface with `mumo-framework-gui` or
 ## License
 
 MIT. See [LICENSE](./LICENSE).
+
+## What's New in v1.1.0
+
+- Constant-space-in-input-size primary boundary formulas using O(k) heaps,
+  stable summation, and bounded parallel chunk merging.
+- Exact MI/MBV and core-relative spread diagnostics, with plain-English,
+  domain-aware interpretation.
+- A zero-dependency `mumo` API, deterministic sample data, lazy data
+  connectors, device/RAM guidance, executive reports, and CLI.
+- Optional NumPy/Numba, plotting, data, cloud, database, and export extras.
+- R/reticulate examples and reproducible analysis stamps.
+
+The small primary streaming formulas can process billion-row and arbitrarily
+long streams provided the stream terminates and `k` fits in memory. An
+infinite stream has no final population boundary. Complete exact reports include
+centered order-statistic formulas and therefore retain the finite data.
+
+## Standard statistics vs. mumo-engine
+
+| Question | Standard statistics | mumo-engine |
+| --- | --- | --- |
+| Typical center? | Mean or median | P-GMA and Core Truth (P-GMCSI / CSI) |
+| How wide is the distribution? | Range, variance, or standard deviation | MBV corridor between P-MPU and P-MPD |
+| Are the two tails symmetric? | Often requires separate custom calculations | Compare `MPU - CSI` with `CSI - MPD` |
+| Can a large input be streamed? | Depends on the selected statistic | Primary P-MPU/P-MPD/MBV use a single pass and O(k) memory |
+| Does one replace the other? | No | Use together: standard metrics are reported with `compare_standard=True` |
+
+### Reading MI, MBV, and core-relative spreads
+
+In this API, **MI** (Mumo Index) is the `P-GMCSI`/`CSI` Core Truth reference.
+**MBV** is the active risk corridor width (`P-MPU - P-MPD`):
+
+- `MBV > MI`: the corridor is wide relative to the index—elevated dispersion,
+  volatility, or tail spread.
+- `MI > MBV`: the corridor is tight/compressed relative to its index level—a
+  concentrated range or high baseline relative to corridor width.
+- `MPU - CSI > CSI - MPD`: stronger upper expansion/skew above the core.
+- `CSI - MPD > MPU - CSI`: heavier lower downside exposure/tail pull.
+
+These are scale comparisons, not probability forecasts; interpret them in the
+units and context of the input series.
+
+## Enterprise benchmark template
+
+Record measurements from your own hardware and representative dataset. No
+benchmark values are implied by this template.
+
+| Dataset / version | Rows | Chunk size | RAM available | Workers | Route | Elapsed | P-MPU | P-MPD | MBV | Notes |
+| --- | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: | --- |
+|  |  |  |  |  |  |  |  |  |  |  |
+|  |  |  |  |  |  |  |  |  |  |  |
+
+## R, Node.js, REST API, and Pyodide
+
+### R
+
+Install Python `mumo-engine`, `reticulate`, and `ggplot2`, then source
+[`examples/mumo_bridge.R`](./examples/mumo_bridge.R). It provides
+`mumo_analyze()`, `mumo_formulas()`, `mumo_report()`, `mumo_compare()`, and
+`mumo_plot_noisy()`.
+
+### Node.js
+
+The library has no native Node package. Use the local REST endpoint and send
+JSON data from Node:
+
+```javascript
+const response = await fetch("http://127.0.0.1:8000/analyze", {
+  method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify({ data: [10, 11, 12, 14, 30], k: 1, alpha: 0.7 })
+});
+const analysis = await response.json();
+console.log(analysis.diagnostics);
+```
+
+### REST API
+
+Start `mumo-engine serve` on localhost. `GET /health` reports service status
+and version; `POST /analyze` accepts `{"data":[...], "k":1, "alpha":0.7}` and
+returns the JSON-compatible analysis, including diagnostics and audit stamp.
+The development server has no authentication; do not expose it to untrusted
+networks without adding suitable security controls.
+
+### Pyodide
+
+The formula module uses only Python's standard library and is a candidate for
+browser-side Pyodide use. Install/package the pure-Python wheel in your
+Pyodide environment and import `mumo`; filesystem connectors, RAM inspection,
+optional accelerators, and the HTTP service are environment-dependent and are
+not promised in-browser.
+
+## Three worked problems
+
+### 1. Demand planning: upper boundary
+
+A planner sees demand values `[10, 12, 14, 16, 30]`, uses `k=1`, and sets
+`alpha=0.6`. The upper slice mean is `30`; its remainder mean is
+`(10+12+14+16)/4 = 13`. Therefore `P-MPU = 0.6*30 + 0.4*13 = 23.2`.
+The lower boundary is `0.6*10 + 0.4*18 = 13.2`, so `MBV = 10`. The centered
+core is `14`; the remaining mean is `17`; hence `CSI = 0.6*14 + 0.4*17 = 15.2`.
+Upper and lower spreads are `8` and `2`.
+
+```python
+from mumo import analyze_all
+result = analyze_all([10, 12, 14, 16, 30], k=1, alpha=0.6)
+print(result.metrics["P-MPU"], result.metrics["MBV"])
+print(result.diagnostics["core_spreads"])
+```
+
+### 2. Loss exposure: lower-tail pull
+
+A monitoring series is `[0, 5, 8, 9, 10]`, with `k=1` and `alpha=0.75`.
+The top remainder mean is `5.5`, giving `P-MPU = 0.75*10 + 0.25*5.5 =
+8.875`. The bottom remainder mean is `8`, giving `P-MPD = 2`. Thus `MBV =
+6.875`. The core is `8`, the outside mean is `6`, and `CSI = 7.5`; the upper
+spread is `1.375` while the lower spread is `5.5`, indicating stronger
+downside pull in this sample.
+
+```python
+from mumo import analyze_all
+result = analyze_all([0, 5, 8, 9, 10], k=1, alpha=0.75)
+print(result.metrics["P-MPD"], result.diagnostics["core_spreads"])
+```
+
+### 3. Sensor spike: corridor vs. baseline
+
+A device reports `[20, 21, 22, 23, 100]`. With `k=1`, `alpha=0.5`, the top
+remainder mean is `21.5`, so `P-MPU = 60.75`; the bottom remainder mean is
+`36.5`, so `P-MPD = 28.25` and `MBV = 32.5`. The centered core is `22`, its
+outside mean is `41`, and `CSI/MI = 31.5`. Since `MBV > MI`, the corridor is
+wide relative to the index. This flags a wide range, not a diagnosis of a
+hardware fault.
+
+```python
+from mumo import analyze_all
+result = analyze_all([20, 21, 22, 23, 100], k=1, alpha=0.5)
+print(result.diagnostics["MI_vs_MBV"])
+print(result.metrics["P-MPU"], result.metrics["P-MPD"], result.metrics["MBV"])
+```

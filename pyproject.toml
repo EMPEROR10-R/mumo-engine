@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mumo-engine"
-version = "1.1.0-alpha.2"
+version = "1.1.0"
 description = "Boundary-based statistics and risk-corridor calculations"
 readme = { file = "README.md", content-type = "text/markdown" }
 requires-python = ">=3.9"
@@ -15,7 +15,7 @@ authors = [
 ]
 keywords = ["statistics", "risk", "boundaries", "mumo"]
 classifiers = [
-    "Development Status :: 3 - Alpha",
+    "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Science/Research",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
@@ -25,8 +25,20 @@ classifiers = [
 
 [tool.setuptools]
 package-dir = { "" = "src" }
-py-modules = ["mumo_framework", "mumo_gui"]
+py-modules = ["mumo_framework", "mumo_gui", "connectors", "advisor", "visualize", "export"]
+packages = ["mumo"]
+
+[project.optional-dependencies]
+fast = ["numpy>=1.24", "numba>=0.58"]
+data = ["pandas>=2.0", "pyarrow>=14", "openpyxl>=3.1"]
+cloud = ["fsspec>=2023.9", "s3fs>=2023.9", "gcsfs>=2023.9"]
+db = ["SQLAlchemy>=2.0"]
+plot = ["matplotlib>=3.8"]
+export = ["openpyxl>=3.1", "reportlab>=4.0"]
+test = ["pytest>=7.0"]
+all = ["numpy>=1.24", "numba>=0.58", "pandas>=2.0", "pyarrow>=14", "openpyxl>=3.1", "fsspec>=2023.9", "s3fs>=2023.9", "gcsfs>=2023.9", "SQLAlchemy>=2.0", "matplotlib>=3.8", "reportlab>=4.0"]
 
 [project.scripts]
 mumo-framework = "mumo_framework:main"
 mumo-framework-gui = "mumo_gui:main"
+mumo-engine = "mumo.cli:main"
