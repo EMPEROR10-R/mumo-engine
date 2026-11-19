@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.1 — 2026-11-19
+
+- Fixed Blind-Spot Alert scaling to use the dataset's full maximum-minus-minimum
+  range, independent of input order.
+- Expanded formula explanations and clarified that MPU/P-MPU and MPD/P-MPD are
+  estimates, not guaranteed data ceilings or floors.
+
 ## 1.1.0 — 2026-11-19
 
 - Added single-pass heap-based primary boundary calculations, bounded parallel

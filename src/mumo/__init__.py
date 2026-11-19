@@ -146,73 +146,73 @@ def list_formulas() -> str:
         (
             "P-MPU",
             "alpha*mean(top_k) + (1-alpha)*mean(rest)",
-            "Upper boundary blending the top-k slice with its remainder.",
+            "Upper-side boundary estimate blending the top-k mean with the remainder mean; it is not the observed maximum or a guaranteed ceiling.",
             "calculate_p_mpu(data, k=5, alpha=0.7)",
         ),
         (
             "P-MPD",
             "alpha*mean(bottom_k) + (1-alpha)*mean(rest)",
-            "Lower boundary blending the bottom-k slice with its remainder.",
+            "Lower-side boundary estimate blending the bottom-k mean with the remainder mean; it is not the observed minimum or a guaranteed floor.",
             "calculate_p_mpd(data, k=5, alpha=0.7)",
         ),
         (
             "P-GMA",
             "beta*P-MPU + (1-beta)*P-MPD",
-            "Balance of the parametric upper and lower boundaries.",
+            "Weighted center of the upper- and lower-side boundary estimates.",
             "calculate_p_gma(data, k=5, alpha=0.7, beta=0.5)",
         ),
         (
             "GMA-k",
             "mean(upper_k, upper_rest, lower_k, lower_rest)",
-            "Average of the generalized upper and lower boundary means.",
+            "Unweighted balance of the upper/lower slices and their remainders.",
             "calculate_gma_k(data, k=5)",
         ),
         (
             "MBV",
             "P-MPU - P-MPD",
-            "Signed width of the active risk corridor.",
+            "Distance between the two parametric boundary estimates; it is not a standard deviation or probability interval.",
             "calculate_mbv(data, k=5, alpha=0.7)",
         ),
         (
             "MBTS",
             "((max(data)-min(data))/2 + mean(interior))/2",
-            "Boundary tension using the edge range and interior mean.",
+            "Unweighted tension summary combining the observed edge range with the interior mean.",
             "calculate_mbts(data)",
         ),
         (
             "P-MBTS",
             "((mean(top_k)-mean(bottom_k))/2 + alpha*mean(core_rest))/2",
-            "Parametric boundary tension with the remaining core mean.",
+            "Weighted tension summary combining upper/lower tail means and the remaining core mean.",
             "calculate_p_mbts(data, k=5, alpha=0.7)",
         ),
         (
             "P-GMCSI / CSI / MI",
             "alpha*mean(center_k) + (1-alpha)*mean(outside_center_k)",
-            "Core Truth reference, also used as MI for corridor comparisons.",
+            "Core reference blending the centered slice with values outside it; not necessarily the median or arithmetic mean.",
             "calculate_p_gmcsi(data, k=5)",
         ),
         (
             "MAEI",
             "gamma*P-GMA + (1-gamma)*P-GMCSI",
-            "Blend of parametric boundaries and the centered core reference.",
+            "Blends the upper/lower boundary center with the centered core reference.",
             "calculate_maei(data, k=5)",
         ),
         (
             "MCHI",
             "gamma*P-MBTS + (1-gamma)*P-GMCSI",
-            "Blend of parametric tension and the centered core reference.",
+            "Blends the tail-tension estimate with the centered core reference.",
             "calculate_mchi(data, k=5)",
         ),
         (
             "Self-calibration",
             "autotune_parameters(data, fraction=0.05)",
-            "Derives bounded k and weights from the observed dataset.",
+            "Chooses bounded slice size and weights from the observed data; it does not train a predictor.",
             "autotune_parameters(data)",
         ),
         (
             "Advanced extensions",
             "risk_velocity, risk_acceleration, cumulative_exposure, matrix operations",
-            "Time and multi-dimensional risk calculations.",
+            "Measures change in MBV over time, acceleration, integrated floor-to-observation exposure, row-wise boundary summaries, and matrix products.",
             "risk_velocity(mbv_series)",
         ),
     ]
@@ -226,7 +226,9 @@ def list_formulas() -> str:
                 "{}: {}".format(name, notation),
                 "  Meaning: {}".format(meaning),
                 "  Import: from mumo import {}".format(
-                    "risk_velocity" if name == "Advanced extensions" else (
+                    "risk_velocity, risk_acceleration, cumulative_exposure, "
+                    "boundary_matrix, matrix_multiply"
+                    if name == "Advanced extensions" else (
                         "calculate_p_gmcsi" if name == "P-GMCSI / CSI / MI" else
                         "autotune_parameters" if name == "Self-calibration" else
                         "calculate_" + name.lower().replace("-", "_")
@@ -243,6 +245,9 @@ def list_formulas() -> str:
             "Compare MPU - CSI with CSI - MPD: the larger upper spread indicates",
             "stronger upside expansion; the larger lower spread indicates heavier",
             "downside exposure.",
+            "Boundary caution: MPU/P-MPU are upper-side estimates, not the maximum",
+            "or a guaranteed cap; MPD/P-MPD are lower-side estimates, not a guaranteed",
+            "minimum. Historical MPU/MPD/MA are documentation-only, not active APIs.",
         ]
     )
     output = "\n".join(lines)

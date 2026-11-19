@@ -1,6 +1,6 @@
 # Mumo Framework Engine
 
-**mumo-engine 1.1.0** is a Python library for parametric data
+**mumo-engine 1.1.1** is a Python library for parametric data
 boundaries, consensus metrics, and risk-corridor calculations.
 
 This project is a collaboration between you and GitHub Copilot: the
@@ -30,20 +30,34 @@ the single-edge weighting with configurable boundary slices.
 
 For `n` observations, `k` boundary observations, and `alpha` in `[0, 1]`:
 
-* **P-MPU:** `alpha * mean(top k) + (1 - alpha) * mean(all except top k)`
-* **P-MPD:** `alpha * mean(bottom k) + (1 - alpha) * mean(all except bottom k)`
-* **P-GMA:** `beta * P-MPU + (1 - beta) * P-MPD`
+* **P-MPU:** `alpha * mean(top k) + (1 - alpha) * mean(all except top k)`;
+  an upper-side boundary estimate, not the maximum or a guaranteed ceiling.
+* **P-MPD:** `alpha * mean(bottom k) + (1 - alpha) * mean(all except bottom k)`;
+  a lower-side boundary estimate, not the minimum or a guaranteed floor.
+* **P-GMA:** `beta * P-MPU + (1 - beta) * P-MPD`, a weighted center of the
+  upper- and lower-side boundary estimates.
 * **GMA-k:** the mean of the unweighted upper and lower generalized
-  boundaries, each of which blends its `k`-slice mean with its remaining-data
-  mean.
-* **MBV:** `P-MPU - P-MPD`, the signed width of the parametric corridor.
+  boundaries, balancing each `k`-slice mean with its remaining-data mean.
+* **MBV:** `P-MPU - P-MPD`, the distance between the boundary estimates; it is
+  not a standard deviation or a probability interval.
 * **P-GMCSI:** weighted mean of the centered contiguous `k`-value core and all
-  values outside that core.
-* **MAEI:** `gamma * P-GMA + (1 - gamma) * P-GMCSI`.
+  values outside that core; the core reference is also called `CSI` or `MI`.
+* **MAEI:** `gamma * P-GMA + (1 - gamma) * P-GMCSI`, blending boundary center
+  and core reference.
 * **MBTS / P-MBTS:** unweighted / alpha-weighted tension values using the edge
   range and, for P-MBTS, the mean remaining after removing both boundary
-  slices. P-MBTS requires `2 * k < n`.
-* **MCHI:** `gamma * P-MBTS + (1 - gamma) * P-GMCSI`.
+  slices. P-MBTS requires `2 * k < n`; these are tension summaries, not
+  probabilities.
+* **MCHI:** `gamma * P-MBTS + (1 - gamma) * P-GMCSI`, blending tension and
+  the core reference.
+
+The names "upper boundary" and "lower boundary" describe the role of these
+statistics, not hard limits. For example, with `[10, 12, 14, 16, 30]`,
+`k=1`, and `alpha=0.6`, P-MPU is `23.2` while the observed maximum is `30`.
+Likewise, P-MPD need not equal or cap the observed minimum. The historical
+unweighted MPU is `(maximum + mean(all other values)) / 2`; it is also a
+ceiling-like summary, not the maximum itself. Historical MPU, MPD, and MA
+remain documentation-only and are not executable formulas in the library.
 
 The parametric boundary functions accept an explicit `k` and `alpha`. Sized
 inputs up to 2,048 values use sorted boundary slices; larger inputs and

@@ -92,6 +92,15 @@ class ParametricFormulaTests(unittest.TestCase):
         self.assertIn("P-MPU", result.blind_spot_alerts[0])
         self.assertEqual(result.routing, "sorted")
 
+    def test_blind_spot_alert_tolerance_uses_full_range_not_input_endpoints(self):
+        result = analyze_dataset(
+            [0.0, 100.0, 1.0, 0.0],
+            k=1,
+            compare_standard=True,
+            alert_tolerance=1.0,
+        )
+        self.assertEqual(result.blind_spot_alerts, ())
+
     def test_legacy_formulas_are_not_executable_public_api(self):
         for name in ("calculate_mpu", "calculate_mpd", "calculate_ma"):
             self.assertFalse(hasattr(MumoEngine, name))
@@ -167,6 +176,8 @@ class ParametricFormulaTests(unittest.TestCase):
         self.assertIn("from mumo import analyze_dataset", guide_text)
         self.assertIn("[fast]", guide_text)
         self.assertIn("MPU - CSI", formula_text)
+        self.assertIn("not the observed maximum", formula_text)
+        self.assertIn("Historical MPU/MPD/MA", formula_text)
         for kind in ("noisy_finance", "iot_spikes", "skewed_sales"):
             self.assertEqual(len(mumo.sample_data(kind, rows=9)), 9)
             self.assertEqual(mumo.sample_data(kind, rows=9), mumo.sample_data(kind, rows=9))

@@ -19,7 +19,7 @@ import statistics
 from collections.abc import Sized
 from typing import Dict, Iterable, Iterator, List, Optional, Sequence, SupportsFloat, Tuple, cast
 
-__version__ = "1.1.0"
+__version__ = "1.1.1"
 
 _HEAP_THRESHOLD = 2048
 
@@ -756,7 +756,7 @@ def analyze_dataset(
             "median": statistics.median(values),
             "standard_deviation": _population_std_welford(values),
         }
-        scale = values[-1] - values[0]
+        scale = max(values) - min(values)
         references = (
             ("P-MPU", metrics["P-MPU"]),
             ("P-MPD", metrics["P-MPD"]),
