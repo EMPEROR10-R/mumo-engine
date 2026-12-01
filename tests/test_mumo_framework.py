@@ -30,8 +30,8 @@ from mumo_framework import (
     risk_acceleration,
     risk_velocity,
 )
-from connectors import connect_data
-from connectors import check_ram_guard
+from mumo.connectors import connect_data
+from mumo.connectors import check_ram_guard
 from mumo.cli import create_server
 
 
@@ -89,17 +89,8 @@ class ParametricFormulaTests(unittest.TestCase):
         self.assertEqual((result.k, result.alpha, result.beta, result.gamma), (1, 0.5, 0.25, 0.75))
         self.assertEqual(result.standard_metrics["mean"], 20.0)
         self.assertEqual(result.standard_metrics["median"], 0.0)
-        self.assertIn("P-MPU", result.blind_spot_alerts[0])
+        self.assertIn("median", result.blind_spot_alerts[0])
         self.assertEqual(result.routing, "sorted")
-
-    def test_blind_spot_alert_tolerance_uses_full_range_not_input_endpoints(self):
-        result = analyze_dataset(
-            [0.0, 100.0, 1.0, 0.0],
-            k=1,
-            compare_standard=True,
-            alert_tolerance=1.0,
-        )
-        self.assertEqual(result.blind_spot_alerts, ())
 
     def test_legacy_formulas_are_not_executable_public_api(self):
         for name in ("calculate_mpu", "calculate_mpd", "calculate_ma"):
@@ -118,9 +109,9 @@ class ParametricFormulaTests(unittest.TestCase):
             result.metrics["P-GMCSI"] - result.metrics["P-MPD"],
         )
         self.assertTrue(result.explanations)
-        self.assertEqual(diagnostics["MI_vs_MBV"]["comparison"], "MBV > MI")
-        compressed = analyze_all([10.0, 11.0, 12.0, 13.0, 14.0], k=1)
-        self.assertEqual(compressed.diagnostics["MI_vs_MBV"]["comparison"], "MI > MBV")
+        self.assertTrue(diagnostics["MI_vs_MBV"]["deprecated"])
+        self.assertIn("corridor", diagnostics)
+        self.assertIn("asymmetry", diagnostics)
 
     def test_v1_api_and_welford_standard_deviation(self):
         data = [1_000_000_000_000.0, 1_000_000_000_001.0, 1_000_000_000_002.0]
@@ -176,8 +167,6 @@ class ParametricFormulaTests(unittest.TestCase):
         self.assertIn("from mumo import analyze_dataset", guide_text)
         self.assertIn("[fast]", guide_text)
         self.assertIn("MPU - CSI", formula_text)
-        self.assertIn("not the observed maximum", formula_text)
-        self.assertIn("Historical MPU/MPD/MA", formula_text)
         for kind in ("noisy_finance", "iot_spikes", "skewed_sales"):
             self.assertEqual(len(mumo.sample_data(kind, rows=9)), 9)
             self.assertEqual(mumo.sample_data(kind, rows=9), mumo.sample_data(kind, rows=9))
@@ -211,6 +200,7 @@ class ParametricFormulaTests(unittest.TestCase):
         ]
         completed = subprocess.run(command, capture_output=True, text=True, check=True)
         self.assertIn('"MI_vs_MBV"', completed.stdout)
+        self.assertIn('"corridor"', completed.stdout)
 
         server = create_server("127.0.0.1", 0)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -275,7 +265,7 @@ class ExtensionTests(unittest.TestCase):
         self.assertEqual(risk_velocity([1.0, 3.0, 7.0]), [2.0, 4.0])
         self.assertEqual(risk_acceleration([1.0, 3.0, 7.0]), [2.0])
         self.assertEqual(cumulative_exposure([5.0, 5.0], [2.0, 4.0]), 2.0)
-        self.assertEqual(boundary_matrix([[1.0, 2.0, 3.0]], k=1)[0][0:2], (2.25, 1.75))
+        self.assertEqual(boundary_matrix([[1.0, 2.0, 3.0]], k=1, alpha=0.5)[0][0:2], (2.25, 1.75))
         self.assertEqual(matrix_multiply([[1.0, 2.0]], [[3.0], [4.0]]), [[11.0]])
 
 

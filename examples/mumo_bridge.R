@@ -1,18 +1,40 @@
-library(reticulate)
+.mumo_env <- new.env(parent = emptyenv())
 
-mumo <- reticulate::import("mumo", convert = TRUE)
+get_mumo <- function() {
+  if (!exists("module", envir = .mumo_env, inherits = FALSE)) {
+    if (!requireNamespace("reticulate", quietly = TRUE)) {
+      stop("Install the R package 'reticulate' to use mumo_bridge.R.")
+    }
+    tryCatch(
+      assign("module", reticulate::import("mumo", convert = TRUE),
+             envir = .mumo_env),
+      error = function(e) {
+        stop("Python package 'mumo-engine' is missing. Install it in the Python environment selected by reticulate.")
+      }
+    )
+  }
+  get("module", envir = .mumo_env)
+}
+
+validate_mumo_x <- function(x) {
+  values <- as.numeric(x)
+  if (any(is.na(values) | is.nan(values) | is.infinite(values))) {
+    stop("x contains NA, NaN or Inf; all values must be finite.")
+  }
+  values
+}
 
 mumo_analyze <- function(x, k = NULL, alpha = NULL, beta = NULL, gamma = NULL) {
-  arguments <- list(as.numeric(x))
+  arguments <- list(validate_mumo_x(x))
   if (!is.null(k)) arguments$k <- as.integer(k)
   if (!is.null(alpha)) arguments$alpha <- as.numeric(alpha)
   if (!is.null(beta)) arguments$beta <- as.numeric(beta)
   if (!is.null(gamma)) arguments$gamma <- as.numeric(gamma)
-  do.call(mumo$analyze_all, arguments)
+  do.call(get_mumo()$analyze_all, arguments)
 }
 
 mumo_formulas <- function() {
-  mumo$list_formulas()
+  get_mumo()$list_formulas()
 }
 
 mumo_report <- function(x, path = "mumo-report.html", ...) {
@@ -22,13 +44,21 @@ mumo_report <- function(x, path = "mumo-report.html", ...) {
 }
 
 mumo_compare <- function(x, y, ...) {
+  validate_mumo_x(x)
+  validate_mumo_x(y)
   left <- mumo_analyze(x, ...)
   right <- mumo_analyze(y, ...)
   list(
     left = left,
     right = right,
     mbv_difference = left$metrics[["MBV"]] - right$metrics[["MBV"]],
-    mi_difference = left$metrics[["MI"]] - right$metrics[["MI"]]
+    mi_difference = left$metrics[["MI"]] - right$metrics[["MI"]],
+    corridor_ratio_difference =
+      left$diagnostics$corridor$corridor_ratio -
+      right$diagnostics$corridor$corridor_ratio,
+    asymmetry_difference =
+      left$diagnostics$asymmetry$index -
+      right$diagnostics$asymmetry$index
   )
 }
 

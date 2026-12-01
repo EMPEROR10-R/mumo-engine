@@ -1,11 +1,19 @@
 # Changelog
 
-## 1.1.1 — 2026-11-19
+## 1.2.0 — 2026-12-01
 
-- Fixed Blind-Spot Alert scaling to use the dataset's full maximum-minus-minimum
-  range, independent of input order.
-- Expanded formula explanations and clarified that MPU/P-MPU and MPD/P-MPD are
-  estimates, not guaranteed data ceilings or floors.
+- Corrected P-MBTS to `alpha*H + (1-alpha)*Q`, where
+  `H=(T+-T-)/2` and `Q` is the mean of values outside both k-slices.
+  It now reduces to MBTS for `k=1, alpha=0.5`.
+- Corrected P-GMCSI to use a symmetric central core when `n-k` is odd.
+- Added MBV corridor admissibility diagnostics and `CorridorInversionWarning`.
+- Added corridor ratio, asymmetry index, exact exposure integrals,
+  `RollingMumo`, `boundary_grid`, data-derived defaults and streaming executor
+  options.
+- Replaced MI/MBV decision interpretation with CR/AI diagnostics; kept
+  `MI_vs_MBV` only as deprecated metadata.
+- Moved connectors, advisor, visualization and export helpers into the `mumo`
+  package.
 
 ## 1.1.0 — 2026-11-19
 

@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import math
-import tkinter as tk
-from tkinter import ttk
-from typing import Dict, List
+try:
+    import tkinter as tk
+    from tkinter import ttk
+except ImportError:
+    tk = None
+    ttk = None
+from typing import Dict, List, Optional
 
 from mumo_framework import MumoAnalysis, analyze_dataset
 
@@ -35,10 +39,10 @@ def _parse_dataset(text: str) -> List[float]:
 
 def _calculate_results(
     data: List[float],
-    k: int,
-    alpha: float,
-    beta: float,
-    gamma: float,
+    k: Optional[int],
+    alpha: Optional[float],
+    beta: Optional[float],
+    gamma: Optional[float],
     compare_standard: bool = False,
 ) -> MumoAnalysis:
     """Calculate the displayed metrics for the current inputs."""
@@ -56,7 +60,8 @@ class MumoCalculator:
         self.root.minsize(760, 650)
         self.root.geometry("940x800")
         self.root.configure(background="#f3f6fb")
-        self._pending_update: str | None = None
+        self._pending_update: Optional[str] = None
+        self.auto_derived = tk.BooleanVar(value=True)
 
         self.k = tk.IntVar(value=2)
         self.alpha = tk.DoubleVar(value=0.6)
@@ -66,6 +71,7 @@ class MumoCalculator:
         self.status = tk.StringVar(value="Edit the data or adjust a parameter to recalculate.")
         self.count = tk.StringVar(value="0 values")
         self._metric_values: Dict[str, tk.StringVar] = {}
+        self._parameter_scales = []
 
         self._style()
         self._build()
@@ -188,6 +194,12 @@ class MumoCalculator:
         self._add_parameter(parameters, "Gamma", self.gamma, 0, 1, "{:.2f}")
         ttk.Checkbutton(
             parameters,
+            text="Auto (data-derived)",
+            variable=self.auto_derived,
+            command=self._on_auto_change,
+        ).pack(anchor="w", pady=(8, 0))
+        ttk.Checkbutton(
+            parameters,
             text="Compare standard metrics",
             variable=self.compare_standard,
             command=self._on_comparison_change,
@@ -203,7 +215,7 @@ class MumoCalculator:
         metric_names = [
             "GMA-k", "MBTS", "P-MPU", "P-MPD", "P-GMA", "MBV", "P-MBTS",
             "P-GMCSI", "MAEI", "MCHI", "Standard Mean", "Standard Median",
-            "Standard Deviation",
+            "Standard Deviation", "Corridor Ratio", "Asymmetry Index",
         ]
         for column in range(3):
             metrics.columnconfigure(column, weight=1)
@@ -275,6 +287,7 @@ class MumoCalculator:
                 command=self._on_parameter_change,
             )
         scale.pack(fill="x", pady=(2, 0))
+        self._parameter_scales.append(scale)
         if integer:
             self.k_scale = scale
 
@@ -290,6 +303,15 @@ class MumoCalculator:
         self._recalculate()
 
     def _on_comparison_change(self) -> None:
+        self._recalculate()
+
+    def _on_auto_change(self) -> None:
+        state = "disabled" if self.auto_derived.get() else "normal"
+        for scale in self._parameter_scales:
+            try:
+                scale.configure(state=state)
+            except tk.TclError:
+                pass
         self._recalculate()
 
     def _set_sample(self) -> None:
@@ -322,14 +344,23 @@ class MumoCalculator:
         self.count.set("{} values".format(len(data)))
 
         try:
-            results = _calculate_results(
-                data,
-                self.k.get(),
-                self.alpha.get(),
-                self.beta.get(),
-                self.gamma.get(),
-                self.compare_standard.get(),
-            )
+            if self.auto_derived.get():
+                results = _calculate_results(
+                    data, None, None, None, None, self.compare_standard.get()
+                )
+                self.k.set(results.k)
+                self.alpha.set(results.alpha)
+                self.beta.set(results.beta)
+                self.gamma.set(results.gamma)
+            else:
+                results = _calculate_results(
+                    data,
+                    self.k.get(),
+                    self.alpha.get(),
+                    self.beta.get(),
+                    self.gamma.get(),
+                    self.compare_standard.get(),
+                )
         except (TypeError, ValueError) as exc:
             self.status.set("Could not calculate indices: {}".format(exc))
             self.status_label.configure(foreground="#b42318")
@@ -347,6 +378,10 @@ class MumoCalculator:
                 }.get(name)
                 if standard_name is not None:
                     result = results.standard_metrics[standard_name]
+            if name == "Corridor Ratio":
+                result = results.diagnostics["corridor"]["corridor_ratio"]
+            elif name == "Asymmetry Index":
+                result = results.diagnostics["asymmetry"]["index"]
             self._metric_values[name].set(
                 "—" if result is None else "{:.6g}".format(result)
             )
@@ -355,14 +390,20 @@ class MumoCalculator:
         )
         if results.blind_spot_alerts:
             status += "\n" + "\n".join(results.blind_spot_alerts)
+        corridor = results.diagnostics["corridor"]
+        if not corridor["admissible"]:
+            status = "Inverted corridor: alpha is below k/n; MBV is negative.\n" + status
         self.status.set(status)
         self.status_label.configure(
-            foreground="#b42318" if results.blind_spot_alerts else "#65748b"
+            foreground="#b42318" if results.blind_spot_alerts or not corridor["admissible"] else "#65748b"
         )
 
 
 def main() -> int:
     """Launch the interactive desktop calculator."""
+    if tk is None:
+        print("Mumo GUI requires tkinter, but tkinter could not be imported.")
+        return 1
     root = tk.Tk()
     MumoCalculator(root)
     root.mainloop()
