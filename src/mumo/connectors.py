@@ -18,7 +18,7 @@ from typing import Any, Dict, Optional
 def available_memory_bytes() -> Optional[int]:
     """Return platform/container available memory, or None when unknown."""
     try:
-        if os.name == "nt":
+        if sys.platform == "win32":
             import ctypes
             class MemoryStatus(ctypes.Structure):
                 _fields_ = [
