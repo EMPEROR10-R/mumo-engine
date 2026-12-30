@@ -7,6 +7,11 @@ then produces upper, lower, balance, centre and spread summaries.
 It is designed for exploration and comparison. It is not a forecast, a
 probability model or a confidence interval.
 
+## Browser calculator
+
+Use the public [mumo-engine browser calculator](./calculator.html) to paste
+values or upload a CSV and calculate the results locally in your browser.
+
 ## Worked example
 
 ```python

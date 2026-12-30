@@ -1,0 +1,653 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mumo Engine browser calculator</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #172033;
+      --muted: #5f6675;
+      --panel: #ffffff;
+      --page: #f4f6fa;
+      --line: #d8dee9;
+      --accent: #2457d6;
+      --accent-soft: #edf2ff;
+      --danger: #b42318;
+      --danger-soft: #fff0ee;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--page);
+      color: var(--ink);
+      font: 16px/1.5 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    main {
+      width: min(1120px, calc(100% - 32px));
+      margin: 0 auto;
+      padding: 32px 0 48px;
+    }
+    h1, h2, p { margin-top: 0; }
+    h1 { margin-bottom: 8px; font-size: clamp(2rem, 5vw, 3.2rem); line-height: 1.08; }
+    h2 { margin-bottom: 12px; font-size: 1.25rem; }
+    .lede { max-width: 760px; color: var(--muted); font-size: 1.08rem; }
+    .notice, .error, .panel {
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      background: var(--panel);
+    }
+    .notice { margin: 20px 0; padding: 14px 16px; }
+    .notice strong { display: block; margin-bottom: 2px; }
+    .grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 0.75fr); gap: 18px; }
+    .grid > *, .panel, .chart-wrap { min-width: 0; }
+    .panel { padding: 20px; }
+    label { display: block; margin: 14px 0 6px; font-weight: 700; }
+    textarea, input[type="number"], input[type="file"] {
+      width: 100%;
+      border: 1px solid #bcc5d5;
+      border-radius: 9px;
+      background: #fff;
+      color: var(--ink);
+      font: inherit;
+    }
+    textarea { min-height: 190px; resize: vertical; padding: 12px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
+    input[type="number"] { padding: 9px 10px; }
+    input[type="file"] { padding: 8px; }
+    .two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    button {
+      margin-top: 16px;
+      border: 0;
+      border-radius: 9px;
+      padding: 11px 18px;
+      background: var(--accent);
+      color: #fff;
+      font: inherit;
+      font-weight: 750;
+      cursor: pointer;
+    }
+    button:disabled { cursor: wait; opacity: 0.55; }
+    .status { min-height: 24px; margin: 12px 0 0; color: var(--muted); }
+    .error {
+      display: none;
+      margin-top: 14px;
+      border-color: #f4bbb5;
+      background: var(--danger-soft);
+      color: var(--danger);
+      padding: 12px 14px;
+    }
+    .error.visible { display: block; }
+    .results { display: none; }
+    .results.visible { display: block; }
+    .metrics {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+      margin: 12px 0 18px;
+    }
+    .example-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 16px; }
+    .example-buttons button {
+      margin: 0;
+      border: 1px solid var(--line);
+      background: #fff;
+      color: var(--ink);
+      padding: 7px 10px;
+      font-size: 0.9rem;
+    }
+    .dataset-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .dataset-grid textarea { min-height: 135px; }
+    .result-cards {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+      margin: 12px 0 18px;
+    }
+    .result-card {
+      border: 1px solid var(--line);
+      border-radius: 11px;
+      background: #fafbfe;
+      padding: 14px;
+      overflow-wrap: anywhere;
+    }
+    .result-card h3 { margin: 0 0 4px; font-size: 1.05rem; }
+    .result-card .value { margin: 0 0 10px; font-size: 1.5rem; font-weight: 800; }
+    .result-card p { margin: 7px 0 0; font-size: 0.92rem; }
+    .result-card strong { display: block; color: var(--muted); font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.04em; }
+    .result-card code { display: block; margin-top: 2px; white-space: normal; }
+    .comparison { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+    .comparison div { border: 1px solid var(--line); border-radius: 9px; padding: 9px; background: #fafbfe; }
+    .comparison strong { display: block; font-size: 0.82rem; }
+    .comparison span { font-size: 1.05rem; font-weight: 750; }
+    .chart-wrap {
+      margin: 18px 0;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: #fafbfe;
+      padding: 12px;
+      overflow-x: auto;
+      max-width: 100%;
+    }
+    #chart { display: block; width: 100%; min-width: 520px; height: auto; }
+    .chart-note { margin: 8px 0 0; color: var(--muted); font-size: 0.9rem; }
+    .reading {
+      border-left: 4px solid var(--accent);
+      background: var(--accent-soft);
+      border-radius: 8px;
+      padding: 12px 14px;
+      margin: 14px 0 18px;
+    }
+    .reading p { margin: 0 0 8px; }
+    .reading p:last-child { margin-bottom: 0; }
+    .metric {
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 12px;
+      background: #fafbfe;
+    }
+    .metric dt { color: var(--muted); font-size: 0.86rem; font-weight: 750; }
+    .metric dd { margin: 2px 0 0; font-size: 1.35rem; font-weight: 780; overflow-wrap: anywhere; }
+    .meanings { margin: 0; padding-left: 20px; }
+    .meanings li { margin: 7px 0; }
+    code { background: var(--accent-soft); border-radius: 4px; padding: 1px 4px; }
+    .footer { margin-top: 22px; color: var(--muted); font-size: 0.9rem; }
+    @media (max-width: 760px) {
+      .grid { grid-template-columns: 1fr; }
+      .metrics { grid-template-columns: 1fr; }
+      .dataset-grid, .result-cards, .comparison { grid-template-columns: 1fr; }
+      .chart-wrap { width: 100%; }
+      #chart { min-width: 0; }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Mumo Engine browser calculator</h1>
+  <p class="lede">Run the published mumo-engine 2.0.0 formulas locally in your browser. Paste values or choose a CSV file, then set <code>k</code> and <code>alpha</code>.</p>
+
+  <div class="notice">
+    <strong>Private by design</strong>
+    Your data stays in this browser tab. It is not uploaded or sent to a server. This page downloads Pyodide and the pinned mumo-engine source, but not your data.
+  </div>
+
+  <div class="grid">
+    <section class="panel" aria-labelledby="input-heading">
+      <h2 id="input-heading">Input</h2>
+      <form id="calculator-form">
+        <label for="data">Dataset A: numbers or CSV</label>
+        <textarea id="data" spellcheck="false" placeholder="12, 15.2, 11.8&#10;45, 14.1, 13.9&#10;10.5">12, 15.2, 11.8, 45, 14.1, 13.9, 10.5</textarea>
+        <label for="file">Or upload a CSV</label>
+        <input id="file" type="file" accept=".csv,text/csv">
+        <label for="data-b">Dataset B: optional comparison</label>
+        <textarea id="data-b" spellcheck="false" placeholder="Paste a second dataset here">8, 10, 12, 14, 20</textarea>
+        <div class="example-buttons" aria-label="Example datasets">
+          <button type="button" data-example="balanced">Balanced example</button>
+          <button type="button" data-example="high">High-side example</button>
+          <button type="button" data-example="low">Low-side example</button>
+        </div>
+        <div class="two">
+          <div>
+            <label for="k">k</label>
+            <input id="k" type="number" min="1" step="1" value="1">
+          </div>
+          <div>
+            <label for="alpha">alpha (0 to 1)</label>
+            <input id="alpha" type="number" min="0" max="1" step="0.01" value="0.5">
+          </div>
+        </div>
+        <button id="calculate" type="submit" disabled>Calculate</button>
+        <p id="status" class="status" role="status">Loading pinned Pyodide and mumo-engine…</p>
+        <div id="error" class="error" role="alert"></div>
+      </form>
+    </section>
+
+    <section id="results" class="panel results" aria-labelledby="results-heading">
+      <h2 id="results-heading">Results</h2>
+      <div id="result-cards" class="result-cards"></div>
+      <h2>Where the results sit</h2>
+      <div class="chart-wrap">
+        <svg id="chart" viewBox="0 0 760 280" role="img" aria-label="Number line chart of input values and calculated boundaries"></svg>
+        <p class="chart-note">Small dots are your data, in sorted order. The highlighted markers show the calculated lower and upper values.</p>
+      </div>
+      <div id="reading" class="reading" aria-live="polite"></div>
+      <h2>What changed?</h2>
+      <p>Compare Dataset A with Dataset B using the same <code>k</code> and <code>alpha</code>.</p>
+      <div id="comparison" class="comparison"></div>
+      <p class="chart-note">MBTS, P-MBTS and MCHI mix spread and level, so they are not typical values like a low, centre or high value.</p>
+    </section>
+  </div>
+
+  <p class="footer"><strong>Descriptive results, not forecasts.</strong> These are summary statistics, not forecasts or probabilities, and are not outlier-proof. MBV does not replace standard deviation.</p>
+</main>
+
+<script src="https://cdn.jsdelivr.net/pyodide/v0.27.7/full/pyodide.js"></script>
+<script>
+  "use strict";
+
+  const SOURCE_URL = "https://raw.githubusercontent.com/EMPEROR10-R/mumo-engine/v2.0.0/src/mumo_framework.py";
+  const form = document.getElementById("calculator-form");
+  const dataInput = document.getElementById("data");
+  const dataBInput = document.getElementById("data-b");
+  const fileInput = document.getElementById("file");
+  const kInput = document.getElementById("k");
+  const alphaInput = document.getElementById("alpha");
+  const calculateButton = document.getElementById("calculate");
+  const status = document.getElementById("status");
+  const errorBox = document.getElementById("error");
+  const results = document.getElementById("results");
+  const resultCards = document.getElementById("result-cards");
+  const chart = document.getElementById("chart");
+  const reading = document.getElementById("reading");
+  const comparison = document.getElementById("comparison");
+
+  let pyodide;
+
+  function showError(message) {
+    errorBox.textContent = message;
+    errorBox.classList.add("visible");
+  }
+
+  function clearError() {
+    errorBox.textContent = "";
+    errorBox.classList.remove("visible");
+  }
+
+  function formatNumber(value) {
+    return Number(value).toLocaleString(undefined, {maximumSignificantDigits: 12});
+  }
+
+  const definitions = {
+    "MPU": ["Upper boundary using k", "Lower side and upper side are pulled together around the high tail.", "Not a typical value; it describes the high side."],
+    "MPD": ["Lower boundary using k", "The low side and the rest are pulled together.", "Not a typical value; it describes the low side."],
+    "GMA": ["Simple average of MPU and MPD", "It is the midpoint of the basic low and high boundaries.", "Use it as a basic centre between the two sides."],
+    "P-MPU": ["Upper boundary tilted by alpha", "The high tail has a weight chosen by alpha.", "Higher alpha gives the high side more influence."],
+    "P-MPD": ["Lower boundary tilted by alpha", "The low tail has a weight chosen by alpha.", "Higher alpha gives the low side more influence."],
+    "P-GMA": ["Average of P-MPU and P-MPD", "It is the centre of the parametric low and high boundaries.", "Use it as the parametric centre."],
+    "MBV": ["Gap from P-MPD to P-MPU", "It measures the signed distance between the calculated lower and upper sides.", "A larger positive gap means a wider corridor."],
+    "P-GMCSI": ["Parametric core/centre", "It blends the central k values with the rest.", "Use it to understand the middle of the data."],
+    "MAEI": ["Blend of P-GMA and P-GMCSI", "It combines the side-derived centre with the core-derived centre.", "Use it as a balance/centre summary."],
+    "MBTS": ["Spread-and-level summary", "It mixes half the observed range with the middle values.", "It is not a typical value; it mixes spread and level."],
+    "P-MBTS": ["Parametric spread-and-level summary", "It mixes half the tail gap with the values outside both tails.", "It is not a typical value; it mixes spread and level."],
+    "MCHI": ["Blend of P-MBTS and P-GMCSI", "It combines a spread-and-level summary with the core/centre.", "It is not a typical value; it mixes spread and level."]
+  };
+
+  function showResultCards(output, details) {
+    resultCards.replaceChildren();
+    const d = details;
+    const formulas = {
+      "MPU": `(${formatNumber(d.topMean)} + ${formatNumber(d.topRest)}) / 2 = ${formatNumber(output.MPU)}`,
+      "MPD": `(${formatNumber(d.bottomMean)} + ${formatNumber(d.bottomRest)}) / 2 = ${formatNumber(output.MPD)}`,
+      "GMA": `(${formatNumber(output.MPU)} + ${formatNumber(output.MPD)}) / 2 = ${formatNumber(output.GMA)}`,
+      "P-MPU": `(${formatNumber(d.alpha)} × ${formatNumber(d.topMean)} + ${formatNumber(1 - d.alpha)} × ${formatNumber(d.topRest)}) = ${formatNumber(output["P-MPU"])}`,
+      "P-MPD": `(${formatNumber(d.alpha)} × ${formatNumber(d.bottomMean)} + ${formatNumber(1 - d.alpha)} × ${formatNumber(d.bottomRest)}) = ${formatNumber(output["P-MPD"])}`,
+      "P-GMA": `(${formatNumber(output["P-MPU"])} + ${formatNumber(output["P-MPD"])}) / 2 = ${formatNumber(output["P-GMA"])}`,
+      "MBV": `${formatNumber(output["P-MPU"])} - ${formatNumber(output["P-MPD"])} = ${formatNumber(output.MBV)}`,
+      "P-GMCSI": `(${formatNumber(d.alpha)} × ${formatNumber(d.coreMean)} + ${formatNumber(1 - d.alpha)} × ${formatNumber(d.outsideMean)}) = ${formatNumber(output["P-GMCSI"])}`,
+      "MAEI": `(${formatNumber(d.gamma)} × ${formatNumber(output["P-GMA"])} + ${formatNumber(1 - d.gamma)} × ${formatNumber(output["P-GMCSI"])}) = ${formatNumber(output.MAEI)}`,
+      "MBTS": `((${formatNumber(d.maximum)} - ${formatNumber(d.minimum)}) / 2 + ${formatNumber(d.interiorMean)}) / 2 = ${formatNumber(output.MBTS)}`,
+      "P-MBTS": `(${formatNumber(d.alpha)} × ${formatNumber(d.h)} + ${formatNumber(1 - d.alpha)} × ${formatNumber(d.q)}) = ${formatNumber(output["P-MBTS"])}`,
+      "MCHI": `(${formatNumber(d.gamma)} × ${formatNumber(output["P-MBTS"])} + ${formatNumber(1 - d.gamma)} × ${formatNumber(output["P-GMCSI"])}) = ${formatNumber(output.MCHI)}`
+    };
+
+    for (const [name, value] of Object.entries(output)) {
+      const definition = definitions[name];
+      if (!definition) continue;
+      const card = document.createElement("article");
+      card.className = "result-card";
+      card.innerHTML = `
+        <h3>${escapeXml(name)}</h3>
+        <p class="value">${escapeXml(formatNumber(value))}</p>
+        <p><strong>What it is</strong>${escapeXml(definition[0])}</p>
+        <p><strong>Calculation</strong><code>${escapeXml(formulas[name])}</code></p>
+        <p><strong>How to read it</strong>${escapeXml(definition[1] + " " + definition[2])}</p>
+      `;
+      resultCards.append(card);
+    }
+  }
+
+  function escapeXml(value) {
+    return String(value)
+      .replaceAll("&", "&amp;")
+      .replaceAll("<", "&lt;")
+      .replaceAll(">", "&gt;");
+  }
+
+  function drawChart(values, output) {
+    const sorted = [...values].sort((a, b) => a - b);
+    const minimum = sorted[0];
+    const maximum = sorted[sorted.length - 1];
+    const spread = maximum - minimum;
+    const padding = 54;
+    const width = 760;
+    const plotWidth = width - padding * 2;
+    const y = 145;
+    const scale = (value) => spread === 0
+      ? width / 2
+      : padding + ((value - minimum) / spread) * plotWidth;
+    const markers = [
+      {name: "P-MPD", value: output["P-MPD"], color: "#b42318", labelY: 80},
+      {name: "P-GMA", value: output["P-GMA"], color: "#7a5af8", labelY: 112},
+      {name: "P-MPU", value: output["P-MPU"], color: "#2457d6", labelY: 80}
+    ];
+
+    let svg = `
+      <rect x="0" y="0" width="${width}" height="280" rx="8" fill="#fafbfe"/>
+      <line x1="${padding}" y1="${y}" x2="${width - padding}" y2="${y}" stroke="#8993a5" stroke-width="2"/>
+      <text x="${padding}" y="245" fill="#5f6675" font-size="14">Lowest: ${escapeXml(formatNumber(minimum))}</text>
+      <text x="${width - padding}" y="245" text-anchor="end" fill="#5f6675" font-size="14">Highest: ${escapeXml(formatNumber(maximum))}</text>
+    `;
+
+    sorted.forEach((value, index) => {
+      const x = scale(value);
+      const offset = sorted.length > 1 && index > 0 && value === sorted[index - 1] ? 5 : 0;
+      svg += `<circle cx="${x}" cy="${y + offset}" r="5" fill="#172033" opacity="0.72"/>`;
+    });
+
+    markers.forEach((marker) => {
+      const x = scale(marker.value);
+      const labelAnchor = x < 160 ? "start" : x > width - 160 ? "end" : "middle";
+      const labelX = Math.max(10, Math.min(width - 10, x));
+      svg += `
+        <line x1="${x}" y1="35" x2="${x}" y2="${y}" stroke="${marker.color}" stroke-width="2" stroke-dasharray="5 4"/>
+        <circle cx="${x}" cy="${y}" r="7" fill="${marker.color}" stroke="#fff" stroke-width="2"/>
+        <text x="${labelX}" y="${marker.labelY}" text-anchor="${labelAnchor}" fill="${marker.color}" font-size="14" font-weight="700">${escapeXml(marker.name)} ${escapeXml(formatNumber(marker.value))}</text>
+      `;
+    });
+    chart.innerHTML = svg;
+  }
+
+  function explainResults(values, k, alpha, output) {
+    const sorted = [...values].sort((a, b) => a - b);
+    const minimum = sorted[0];
+    const maximum = sorted[sorted.length - 1];
+    const range = maximum - minimum;
+    const span = output["P-MPU"] - output["P-MPD"];
+    const centerDistance = output["P-GMA"] - (minimum + maximum) / 2;
+    const direction = centerDistance > 0
+      ? "above"
+      : centerDistance < 0 ? "below" : "at";
+    const validity = span >= 0
+      ? "the MBV corridor is non-negative for these settings"
+      : "the MBV corridor is inverted, so it should not be read as a valid width";
+    const unitText = range === 0 ? "All input values are equal." : `The observed spread from lowest to highest is ${formatNumber(range)}.`;
+
+    reading.replaceChildren();
+    const first = document.createElement("p");
+    first.innerHTML = `<strong>What to notice:</strong> P-MPD is the lower calculated boundary and P-MPU is the upper one. With k=${k} and alpha=${alpha}, the gap between them is ${formatNumber(span)}.`;
+    const second = document.createElement("p");
+    second.innerHTML = `<strong>In plain language:</strong> ${unitText} P-GMA sits ${direction} the simple midpoint of the observed low and high values, while P-GMCSI describes the calculated core/centre. ${validity}.`;
+    const third = document.createElement("p");
+    third.innerHTML = "<strong>Read cautiously:</strong> a larger MBV means a wider observed boundary gap for these settings; it is not a prediction, probability, or guarantee.";
+    const simple = document.createElement("p");
+    simple.innerHTML = `<strong>Low / centre / high:</strong> use P-MPD for the low side (${formatNumber(output["P-MPD"])}), P-GMA or P-GMCSI for the centre (${formatNumber(output["P-GMA"])} / ${formatNumber(output["P-GMCSI"])}), and P-MPU for the high side (${formatNumber(output["P-MPU"])}).`;
+    reading.append(first, second, simple, third);
+  }
+
+  function parseDataset(text) {
+    const parsed = pyodide.runPython(`
+import csv
+import io
+import math
+
+def parse_numbers(text):
+    rows = list(csv.reader(io.StringIO(text)))
+    values = []
+    rejected = []
+    for row_index, row in enumerate(rows):
+        row_rejected = []
+        row_numeric = False
+        for cell in row:
+            token = cell.strip()
+            if not token:
+                continue
+            try:
+                value = float(token)
+                if not math.isfinite(value):
+                    row_rejected.append(token)
+                else:
+                    values.append(value)
+                    row_numeric = True
+            except ValueError:
+                row_rejected.append(token)
+        if row_index == 0 and row_rejected and not row_numeric:
+            continue
+        if row_rejected:
+            rejected.extend(row_rejected)
+    if len(values) < 2:
+        raise ValueError("Enter at least two finite numeric values.")
+    if rejected:
+        raise ValueError("The input contains non-numeric text: " + ", ".join(rejected[:5]))
+    return values
+
+parse_numbers(${JSON.stringify(text)})
+`);
+    const values = parsed.toJs();
+    parsed.destroy();
+    return Array.from(values);
+  }
+
+  function calculateDataset(values, k, alpha) {
+    const proxy = pyodide.toPy(values);
+    pyodide.globals.set("values", proxy);
+    pyodide.globals.set("k", k);
+    pyodide.globals.set("alpha", alpha);
+    const result = pyodide.runPython(`
+analysis = analyze_all(list(values), k=k, alpha=alpha)
+{"metrics": analysis.metrics}
+`);
+    const payload = result.toJs({dict_converter: Object.fromEntries});
+    result.destroy();
+    proxy.destroy();
+    pyodide.globals.delete("values");
+    pyodide.globals.delete("k");
+    pyodide.globals.delete("alpha");
+    return payload;
+  }
+
+  function showComparison(datasetA, datasetB) {
+    comparison.replaceChildren();
+    for (const name of ["MPD", "P-GMA", "P-GMCSI", "P-MPU", "MBV"]) {
+      const item = document.createElement("div");
+      const label = document.createElement("strong");
+      label.textContent = name;
+      const delta = datasetB[name] - datasetA[name];
+      const value = document.createElement("span");
+      value.textContent = `${formatNumber(datasetB[name])} (${delta >= 0 ? "+" : ""}${formatNumber(delta)} vs A)`;
+      item.append(label, value);
+      comparison.append(item);
+    }
+  }
+
+  document.querySelectorAll("[data-example]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const examples = {
+        balanced: "12, 15, 18, 21, 24",
+        high: "10, 11, 12, 13, 40",
+        low: "1, 30, 31, 32, 33"
+      };
+      dataInput.value = examples[button.dataset.example];
+      clearError();
+    });
+  });
+
+  async function initialize() {
+    try {
+      pyodide = await loadPyodide({
+        indexURL: "https://cdn.jsdelivr.net/pyodide/v0.27.7/full/"
+      });
+      const response = await fetch(SOURCE_URL);
+      if (!response.ok) throw new Error("Could not download the pinned mumo-engine source.");
+      const source = (await response.text()).replace(
+        "from concurrent.futures import Executor, ProcessPoolExecutor, ThreadPoolExecutor",
+        "from concurrent.futures import Executor, ThreadPoolExecutor"
+      );
+      pyodide.FS.writeFile("/home/pyodide/mumo_framework.py", source);
+      pyodide.runPython(`
+from mumo_framework import analyze_all
+from mumo_framework import (
+    calculate_gma, calculate_maei, calculate_mbts, calculate_mbv, calculate_mchi,
+    calculate_mpd, calculate_mpu, calculate_p_gma, calculate_p_gmcsi,
+    calculate_p_mbts, calculate_p_mpd, calculate_p_mpu
+)
+`);
+      calculateButton.disabled = false;
+      status.textContent = "Ready. Data is processed locally.";
+    } catch (error) {
+      status.textContent = "The calculator could not load.";
+      showError(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  fileInput.addEventListener("change", async () => {
+    const file = fileInput.files[0];
+    if (!file) return;
+    if (file.size > 10 * 1024 * 1024) {
+      showError("CSV files must be 10 MB or smaller.");
+      fileInput.value = "";
+      return;
+    }
+    try {
+      dataInput.value = await file.text();
+      clearError();
+    } catch {
+      showError("The selected file could not be read.");
+    }
+  });
+
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    clearError();
+    resultCards.replaceChildren();
+    results.classList.remove("visible");
+
+    try {
+      const k = Number(kInput.value);
+      const alpha = Number(alphaInput.value);
+      if (!Number.isInteger(k) || k < 1) throw new Error("k must be a positive whole number.");
+      if (!Number.isFinite(alpha) || alpha < 0 || alpha > 1) throw new Error("alpha must be a number from 0 to 1.");
+
+      const raw = dataInput.value.trim();
+      if (!raw) throw new Error("Paste numbers or choose a CSV file.");
+
+      const parsed = pyodide.runPython(`
+import csv
+import io
+import math
+
+def parse_numbers(text):
+    rows = list(csv.reader(io.StringIO(text)))
+    values = []
+    rejected = []
+    for row_index, row in enumerate(rows):
+        row_rejected = []
+        row_numeric = False
+        for cell in row:
+            token = cell.strip()
+            if not token:
+                continue
+            try:
+                value = float(token)
+                if not math.isfinite(value):
+                    row_rejected.append(token)
+                else:
+                    values.append(value)
+                    row_numeric = True
+            except ValueError:
+                row_rejected.append(token)
+        if row_index == 0 and row_rejected and not row_numeric:
+            continue
+        if row_rejected:
+            rejected.extend(row_rejected)
+    if len(values) < 2:
+        raise ValueError("Enter at least two finite numeric values.")
+    if rejected:
+        raise ValueError("The input contains non-numeric text: " + ", ".join(rejected[:5]))
+    return values
+
+parse_numbers(${JSON.stringify(raw)})
+`);
+      const values = parsed.toJs();
+      parsed.destroy();
+
+      const valuesProxy = pyodide.toPy(Array.from(values));
+      pyodide.globals.set("values", valuesProxy);
+      pyodide.globals.set("k", k);
+      pyodide.globals.set("alpha", alpha);
+      const result = pyodide.runPython(`
+def calculate(values, k, alpha):
+    data = list(values)
+    ordered = sorted(data)
+    analysis = analyze_all(data, k=k, alpha=alpha)
+    n = len(ordered)
+    top_mean = sum(ordered[-k:]) / k
+    top_rest = sum(ordered[:-k]) / (n - k)
+    bottom_mean = sum(ordered[:k]) / k
+    bottom_rest = sum(ordered[k:]) / (n - k)
+    middle = n - k
+    start = middle // 2
+    if middle % 2 == 0:
+        core_mean = sum(ordered[start:start + k]) / k
+        outside_mean = sum(ordered[:start] + ordered[start + k:]) / (n - k)
+    else:
+        first = (middle - 1) // 2
+        second = (middle + 1) // 2
+        core_mean = (sum(ordered[first:first + k]) / k + sum(ordered[second:second + k]) / k) / 2
+        outside_mean = (sum(ordered[:first] + ordered[first + k:]) / (n - k) + sum(ordered[:second] + ordered[second + k:]) / (n - k)) / 2
+    h = (top_mean - bottom_mean) / 2
+    q = sum(ordered[k:-k]) / (n - 2 * k)
+    return {
+        "metrics": analysis.metrics,
+        "details": {
+            "alpha": alpha,
+            "gamma": analysis.gamma,
+            "topMean": top_mean,
+            "topRest": top_rest,
+            "bottomMean": bottom_mean,
+            "bottomRest": bottom_rest,
+            "coreMean": core_mean,
+            "outsideMean": outside_mean,
+            "maximum": ordered[-1],
+            "minimum": ordered[0],
+            "interiorMean": sum(ordered[1:-1]) / (n - 2),
+            "h": h,
+            "q": q
+        }
+    }
+
+calculate(values, k, alpha)
+`);
+      const payload = result.toJs({dict_converter: Object.fromEntries});
+      result.destroy();
+      valuesProxy.destroy();
+      pyodide.globals.delete("values");
+      pyodide.globals.delete("k");
+      pyodide.globals.delete("alpha");
+
+      const output = payload.metrics;
+      showResultCards(output, payload.details);
+      drawChart(Array.from(values), output);
+      explainResults(Array.from(values), k, alpha, output);
+      const datasetB = dataBInput.value.trim();
+      if (datasetB) {
+        const comparisonValues = parseDataset(datasetB);
+        const comparisonPayload = calculateDataset(comparisonValues, k, alpha);
+        showComparison(output, comparisonPayload.metrics);
+      } else {
+        comparison.replaceChildren();
+        const empty = document.createElement("p");
+        empty.textContent = "Add Dataset B to compare it with Dataset A.";
+        comparison.append(empty);
+      }
+      results.classList.add("visible");
+      status.textContent = "Calculated with mumo-engine 2.0.0.";
+    } catch (error) {
+      const rawMessage = error instanceof Error ? error.message : String(error);
+      const pythonMessage = rawMessage.match(/(?:ValueError|TypeError|IndexError|OverflowError): (.+)$/m);
+      showError(pythonMessage ? pythonMessage[1] : rawMessage.replace(/^PythonError:\s*/, ""));
+    }
+  });
+
+  initialize();
+</script>
+</body>
+</html>
